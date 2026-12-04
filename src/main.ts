@@ -57,6 +57,8 @@ export default class DriveSyncPlugin extends Plugin {
 	private authBroken = false;
 	/** Last error shown for an automatic sync – the same error is not reported every two minutes. */
 	private lastReported = "";
+	/** The account e-mail was already looked up in this session (avoids repeated requests). */
+	private accountEmailChecked = false;
 
 	async onload() {
 		await this.loadAll();
@@ -304,6 +306,7 @@ export default class DriveSyncPlugin extends Plugin {
 				await this.saveAll();
 			}
 			this.lastSync = Date.now();
+			void this.updateAccountEmail();
 			this.lastError = result.errors[0] ?? "";
 			if (!this.lastError) this.lastReported = "";
 			this.report(result, manual);
@@ -528,6 +531,7 @@ export default class DriveSyncPlugin extends Plugin {
 		new ConfirmConnectModal(this.app, email, this.isConnected(), async () => {
 			Object.assign(this.settings, creds);
 			this.settings.grantedScope = "";
+			this.settings.accountEmail = email;
 			this.resetConnectionState();
 			await this.saveAll();
 			new Notice(`Mit Google Drive verbunden ✓ (${email})`);
@@ -539,24 +543,55 @@ export default class DriveSyncPlugin extends Plugin {
 
 	/** Forgets everything tied to the previous Google connection (token, file list, stopped syncs). */
 	private resetConnectionState(): void {
+		this.accountEmailChecked = false;
 		this.drive.clearToken();
 		this.state.remote = undefined;
 		this.massDelete = null;
 		this.authBroken = false;
 	}
 
+	/** The Google account this device synchronises with, for display. */
+	accountLabel(): string {
+		if (!this.isConnected()) return "nicht verbunden";
+		return this.settings.accountEmail || "Google-Konto (wird ermittelt …)";
+	}
+
+	/**
+	 * Looks up the e-mail address of the connected Google account once per session
+	 * (connections from older versions do not have it stored yet). Best effort:
+	 * a failure only means the address is not shown.
+	 */
+	async updateAccountEmail(): Promise<void> {
+		if (!this.isConnected() || this.accountEmailChecked) return;
+		this.accountEmailChecked = true;
+		try {
+			const email = await this.drive.accountEmail();
+			if (email && email !== this.settings.accountEmail) {
+				this.settings.accountEmail = email;
+				await this.saveAll();
+				this.renderStatus();
+			}
+		} catch (e) {
+			this.accountEmailChecked = false;
+			console.warn("[Google Drive Sync] Google-Konto konnte nicht ermittelt werden", e);
+		}
+	}
+
 	async applyDesktopAuthorization(refreshToken: string): Promise<void> {
 		this.settings.refreshToken = refreshToken;
 		this.settings.grantedScope = this.settings.driveScope;
+		this.settings.accountEmail = "";
 		this.resetConnectionState();
 		this.lastError = "";
 		await this.saveAll();
 		this.renderStatus();
+		await this.updateAccountEmail();
 	}
 
 	async disconnectLocalOnly(): Promise<void> {
 		this.settings.refreshToken = "";
 		this.settings.grantedScope = "";
+		this.settings.accountEmail = "";
 		if (!Platform.isDesktopApp) this.settings.clientSecret = "";
 		this.resetConnectionState();
 		this.lastError = "";
@@ -764,6 +799,7 @@ export default class DriveSyncPlugin extends Plugin {
 		this.statusEl.setAttr(
 			"aria-label",
 			(failing ? `${failing} Datei(en) nach Fehler zurückgestellt – Befehl „Dateien mit Sync-Fehlern anzeigen“ · ` : "") +
+				`Google-Konto: ${this.accountLabel()} · ` +
 				`Klicken zum Synchronisieren (versucht auch zurückgestellte Dateien) · ${this.manifest.name} ${this.manifest.version}`
 		);
 	}

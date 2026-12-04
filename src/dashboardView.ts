@@ -72,6 +72,8 @@ export class GDriveSyncDashboardView extends ItemView {
 		metaRow.createSpan({ text: "·" });
 		metaRow.createSpan({ text: `Dieses Gerät: ${currentDevice}` });
 		metaRow.createSpan({ text: "·" });
+		metaRow.createSpan({ cls: "gdrive-dash-account", text: `Google-Konto: ${this.plugin.accountLabel()}` });
+		metaRow.createSpan({ text: "·" });
 		metaRow.createSpan({ text: "Anmeldung: OAuth 2.0 (PKCE) · Transport: HTTPS" });
 
 		// 2. Primary Action Bar

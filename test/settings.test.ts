@@ -20,7 +20,7 @@ test("Einstellungen: falsche Typen und Wertebereiche fallen auf Standard zurück
     {
       autoSyncMinutes: 99, backupKeepDays: 0, backupMaxMB: 1, maxFileMB: 5, syncOnStartup: "ja",
       driveScope: "everything", grantedScope: "admin", logFolder: "../außerhalb", installId: "x",
-      folderName: "\u0007  ", config: { enabled: "true", plugins: false },
+      folderName: "\u0007  ", accountEmail: 7, config: { enabled: "true", plugins: false },
     },
     defaults,
     ".obsidian"
@@ -35,6 +35,7 @@ test("Einstellungen: falsche Typen und Wertebereiche fallen auf Standard zurück
   assert.equal(s.logFolder, "Sync-Protokoll");
   assert.notEqual(s.installId, "x");
   assert.equal(s.folderName, "Obsidian – Vault");
+  assert.equal(s.accountEmail, "");
   assert.deepEqual(s.config, { enabled: false, settings: true, appearance: true, plugins: false });
 });
 
@@ -42,6 +43,7 @@ test("Einstellungen: gültige Werte bleiben erhalten", () => {
   const stored = {
     autoSyncMinutes: 0, backupKeepDays: 90, maxFileMB: 50, driveScope: "drive.file", grantedScope: "drive",
     logFolder: "/Protokolle/", installId: "abc123", folderName: "Mein Vault", clientId: "id",
+    accountEmail: " luke@example.com\n",
   };
   const s = normalizeSettings(stored, defaults, ".obsidian");
   assert.equal(s.autoSyncMinutes, 0);
@@ -53,6 +55,7 @@ test("Einstellungen: gültige Werte bleiben erhalten", () => {
   assert.equal(s.installId, "abc123");
   assert.equal(s.folderName, "Mein Vault");
   assert.equal(s.clientId, "id");
+  assert.equal(s.accountEmail, "luke@example.com");
   assert.equal(stored.logFolder, "/Protokolle/", "Eingabe wird nicht verändert");
 });
 

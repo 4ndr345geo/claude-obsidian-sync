@@ -261,7 +261,9 @@ export class DevicesOverviewModal extends Modal {
 		thisInfo.createDiv({ cls: "setting-item-name", text: `💻 ${currentDevice} (Dieses Gerät)` });
 		thisInfo.createDiv({
 			cls: "setting-item-description",
-			text: `Status: ${this.plugin.isConnected() ? "Aktiv verbunden ✓" : "Nicht verbunden"} · Google Drive Ordner: ${this.plugin.settings.folderName}`,
+			text:
+				`Status: ${this.plugin.isConnected() ? "Aktiv verbunden ✓" : "Nicht verbunden"} · ` +
+				`Google-Konto: ${this.plugin.accountLabel()} · Google Drive Ordner: ${this.plugin.settings.folderName}`,
 		});
 
 		// Erkannte andere Geräte aus Log-Dateien

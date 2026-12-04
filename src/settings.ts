@@ -33,6 +33,8 @@ export interface Settings {
 	driveScope: DriveScope;
 	/** Actually granted scope of the active refresh token ("drive", "drive.file", or "" if legacy/unknown). */
 	grantedScope: string;
+	/** E-mail address of the connected Google account, shown in the UI ("" = not known yet). */
+	accountEmail: string;
 }
 
 export interface PluginData {
@@ -51,10 +53,15 @@ export function trimSlashes(path: string): string {
 	return path.replace(/^\/+|\/+$/g, "");
 }
 
+/** Text without control characters, trimmed and limited in length ("" for non-strings). */
+export function cleanText(v: unknown, maxLength: number): string {
+	// eslint-disable-next-line no-control-regex
+	return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, maxLength) : "";
+}
+
 /** Folder name in Google Drive: no control characters, sensible length. */
 export function cleanFolderName(v: unknown): string {
-	// eslint-disable-next-line no-control-regex
-	return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200) : "";
+	return cleanText(v, 200);
 }
 
 export function defaultDeviceName(): string {
@@ -95,6 +102,7 @@ export function defaultSettings(vaultName: string, deviceName: string, isMobile:
 		maxFileMB: isMobile ? 200 : 2000,
 		driveScope: "drive",
 		grantedScope: "",
+		accountEmail: "",
 		config: { enabled: false, settings: true, appearance: true, plugins: true },
 	};
 }
@@ -115,6 +123,7 @@ export function normalizeSettings(stored: unknown, defaults: Settings, configDir
 	if (!(settings.backupKeepDays >= 1 && settings.backupKeepDays <= 365)) settings.backupKeepDays = 30;
 	if (!(settings.maxFileMB >= 10 && settings.maxFileMB <= 10000)) settings.maxFileMB = defaults.maxFileMB;
 	settings.folderName = cleanFolderName(settings.folderName) || defaults.folderName;
+	settings.accountEmail = cleanText(settings.accountEmail, 320);
 	if (!(settings.backupMaxMB >= 20 && settings.backupMaxMB <= 5000)) settings.backupMaxMB = 300;
 	if (!(settings.autoSyncMinutes >= 0 && settings.autoSyncMinutes <= 30)) settings.autoSyncMinutes = 2;
 	if (!isSafeSyncPath(trimSlashes(settings.logFolder), configDir)) settings.logFolder = defaults.logFolder;

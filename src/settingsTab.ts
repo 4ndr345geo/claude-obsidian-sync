@@ -33,7 +33,7 @@ export class DriveSyncSettingTab extends PluginSettingTab {
 		const status = containerEl.createDiv({ cls: "setting-item-description" });
 		status.setText(
 			p.isConnected()
-				? `✓ Verbunden. Ordner in Google Drive: „${s.folderName}“`
+				? `✓ Verbunden mit Google-Konto ${p.accountLabel()}. Ordner in Google Drive: „${s.folderName}“`
 				: "Nicht verbunden. Anleitung: siehe README des Plugins."
 		);
 		containerEl.createDiv({
