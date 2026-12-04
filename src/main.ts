@@ -1,87 +1,38 @@
-import {
-	App,
-	debounce,
-	FuzzySuggestModal,
-	Modal,
-	Notice,
-	Platform,
-	Plugin,
-	ItemView,
-	PluginSettingTab,
-	requestUrl,
-	Setting,
-	TAbstractFile,
-	TFile,
-	WorkspaceLeaf,
-} from "obsidian";
+import { debounce, Notice, Platform, Plugin, requestUrl, TAbstractFile, TFile } from "obsidian";
+import { exportEncryptedConnection, importConnection, importEncryptedConnection, isEncryptedConnection } from "./auth";
 import { GDriveSyncDashboardView, VIEW_TYPE_GDRIVE_SYNC } from "./dashboardView";
-import { hasConflictMarkers } from "./merge";
-import qrcode from "qrcode-generator";
-import {
-	authorizeDesktop,
-	DriveScope,
-	exportEncryptedConnection,
-	importConnection,
-	importEncryptedConnection,
-	isEncryptedConnection,
-	scopeUrl,
-} from "./auth";
-import { ConfigSyncOptions } from "./config";
-import { addEntry, formatDateTime, formatEntry, logPath, makeLogMatcher, stripLogWikiLinks } from "./log";
-import type { BackupEntry } from "./backup";
 import { Credentials, DriveClient, DriveError } from "./drive";
-import type { FailureEntry } from "./isolation";
-import { isSafeSyncPath } from "./paths";
-import { newInstallId, SecretStore } from "./secrets";
+import { addEntry, formatDateTime, formatEntry, logPath, makeLogMatcher, stripLogWikiLinks } from "./log";
+import {
+	BackupListModal,
+	ConfirmConnectModal,
+	ConfirmDisconnectModal,
+	confirmMassDelete,
+	ConflictListModal,
+	DevicesOverviewModal,
+	FailureListModal,
+	LINK_ACTION,
+	PinPromptModal,
+	QrModal,
+} from "./modals";
+import { SecretStore } from "./secrets";
+import {
+	defaultDeviceName,
+	defaultSettings,
+	normalizeSettings,
+	normalizeState,
+	PluginData,
+	Settings,
+	isRecord,
+	trimSlashes,
+} from "./settings";
+import { DriveSyncSettingTab } from "./settingsTab";
 import { MassDeleteError, SyncEngine, SyncResult, SyncState } from "./sync";
+import { findConflictFiles } from "./vaultScan";
 
-interface Settings {
-	clientId: string;
-	clientSecret: string;
-	refreshToken: string;
-	folderName: string;
-	deviceName: string;
-	autoSyncMinutes: number;
-	syncOnStartup: boolean;
-	syncAfterEdit: boolean;
-	syncOnResume: boolean;
-	excludes: string;
-	showNotices: boolean;
-	config: ConfigSyncOptions;
-	logEnabled: boolean;
-	logFolder: string;
-	/** Write [[Wiki-Links]] in sync logs (off by default so device logs do not clutter Graph View). */
-	logWikiLinks: boolean;
-	/** Random id of this installation; part of the keychain entry names. */
-	installId: string;
-	backupEnabled: boolean;
-	backupKeepDays: number;
-	backupMaxMB: number;
-	/** Memory guard: larger files are not synchronised on this device */
-	maxFileMB: number;
-	/** Google Drive OAuth scope mode: "drive" (full, sees Claude/Drive-created files) or "drive.file" (plugin-only). */
-	driveScope: DriveScope;
-	/** Actually granted scope of the active refresh token ("drive", "drive.file", or "" if legacy/unknown). */
-	grantedScope: string;
-}
-
-interface PluginData {
-	settings: Settings;
-	state: SyncState;
-}
-
-function defaultDeviceName(): string {
-	if (Platform.isDesktopApp) {
-		try {
-			// eslint-disable-next-line @typescript-eslint/no-var-requires
-			return (require("os") as typeof import("os")).hostname();
-		} catch {
-			return "Computer";
-		}
-	}
-	if (Platform.isIosApp) return Platform.isTablet ? "iPad" : "iPhone";
-	if (Platform.isAndroidApp) return Platform.isTablet ? "Android-Tablet" : "Android-Handy";
-	return "Gerät";
+/** The internal command registry of Obsidian, missing from the public typings. */
+interface AppWithCommands {
+	commands?: { executeCommandById(id: string): boolean };
 }
 
 export default class DriveSyncPlugin extends Plugin {
@@ -202,15 +153,7 @@ export default class DriveSyncPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const f = this.app.workspace.getActiveFile();
 				if (!f) return false;
-				if (!checking) {
-					void this.app.vault.cachedRead(f).then((content) => {
-						const safePath = f.path.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-						const safeBody = content.replace(/\]\]>/g, "]]]]><![CDATA[>");
-						const xml = `<context>\n  <note path="${safePath}">\n<![CDATA[\n${safeBody}\n]]>\n  </note>\n</context>`;
-						void navigator.clipboard.writeText(xml);
-						new Notice(`Notiz [[${f.basename}]] als Claude-XML kopiert`);
-					});
-				}
+				if (!checking) void this.copyNoteAsClaudeContext(f);
 				return true;
 			},
 		});
@@ -218,45 +161,13 @@ export default class DriveSyncPlugin extends Plugin {
 		this.addCommand({
 			id: "next-sync-conflict",
 			name: "Sync: Zur nächsten Notiz mit Sync-Konflikt springen",
-			callback: async () => {
-				const files = this.app.vault.getMarkdownFiles();
-				const conflictList: TFile[] = [];
-				for (const f of files) {
-					const text = await this.app.vault.cachedRead(f);
-					if (hasConflictMarkers(text)) conflictList.push(f);
-				}
-				if (conflictList.length === 0) {
-					new Notice("Keine Notizen mit Sync-Konflikten gefunden!");
-					return;
-				}
-				const cur = this.app.workspace.getActiveFile();
-				const idx = cur ? conflictList.findIndex((f) => f.path === cur.path) : -1;
-				const next = conflictList[(idx + 1) % conflictList.length];
-				await this.app.workspace.getLeaf().openFile(next);
-				new Notice(`Konflikt (${((idx + 1) % conflictList.length) + 1}/${conflictList.length}): ${next.basename}`);
-			},
+			callback: () => this.jumpToConflict(1),
 		});
 
 		this.addCommand({
 			id: "previous-sync-conflict",
 			name: "Sync: Zur vorherigen Notiz mit Sync-Konflikt springen",
-			callback: async () => {
-				const files = this.app.vault.getMarkdownFiles();
-				const conflictList: TFile[] = [];
-				for (const f of files) {
-					const text = await this.app.vault.cachedRead(f);
-					if (hasConflictMarkers(text)) conflictList.push(f);
-				}
-				if (conflictList.length === 0) {
-					new Notice("Keine Notizen mit Sync-Konflikten gefunden!");
-					return;
-				}
-				const cur = this.app.workspace.getActiveFile();
-				const idx = cur ? conflictList.findIndex((f) => f.path === cur.path) : 0;
-				const prev = conflictList[(idx - 1 + conflictList.length) % conflictList.length];
-				await this.app.workspace.getLeaf().openFile(prev);
-				new Notice(`Konflikt (${((idx - 1 + conflictList.length) % conflictList.length) + 1}/${conflictList.length}): ${prev.basename}`);
-			},
+			callback: () => this.jumpToConflict(-1),
 		});
 
 		this.addCommand({
@@ -486,7 +397,7 @@ export default class DriveSyncPlugin extends Plugin {
 				);
 				return;
 			}
-			const folder = this.settings.logFolder.replace(/^\/+|\/+$/g, "");
+			const folder = trimSlashes(this.settings.logFolder);
 			if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined);
 			await vault.create(path, addEntry("", entry, this.settings.deviceName, undefined, !wikiLinks));
 		} catch (e) {
@@ -495,7 +406,7 @@ export default class DriveSyncPlugin extends Plugin {
 	}
 
 	async cleanAllLogWikiLinks(): Promise<number> {
-		const folder = this.settings.logFolder.replace(/^\/+|\/+$/g, "");
+		const folder = trimSlashes(this.settings.logFolder);
 		if (!folder) return 0;
 		const matchLog = makeLogMatcher(folder);
 		const logFiles = this.app.vault
@@ -555,8 +466,8 @@ export default class DriveSyncPlugin extends Plugin {
 				0
 			);
 			n.noticeEl.addEventListener("click", () => {
-				// eslint-disable-next-line @typescript-eslint/no-explicit-any
-				(this.app as any).commands?.executeCommandById("app:reload");
+				// `commands` is not part of Obsidian's public typings.
+				(this.app as unknown as AppWithCommands).commands?.executeCommandById("app:reload");
 			});
 		}
 		if (manual || (this.settings.showNotices && parts.length)) {
@@ -617,10 +528,7 @@ export default class DriveSyncPlugin extends Plugin {
 		new ConfirmConnectModal(this.app, email, this.isConnected(), async () => {
 			Object.assign(this.settings, creds);
 			this.settings.grantedScope = "";
-			this.drive.clearToken();
-			this.state.remote = undefined;
-			this.massDelete = null;
-			this.authBroken = false;
+			this.resetConnectionState();
 			await this.saveAll();
 			new Notice(`Mit Google Drive verbunden ✓ (${email})`);
 			this.renderStatus();
@@ -629,13 +537,18 @@ export default class DriveSyncPlugin extends Plugin {
 		}).open();
 	}
 
-	async applyDesktopAuthorization(refreshToken: string): Promise<void> {
-		this.settings.refreshToken = refreshToken;
-		this.settings.grantedScope = this.settings.driveScope;
+	/** Forgets everything tied to the previous Google connection (token, file list, stopped syncs). */
+	private resetConnectionState(): void {
 		this.drive.clearToken();
 		this.state.remote = undefined;
 		this.massDelete = null;
 		this.authBroken = false;
+	}
+
+	async applyDesktopAuthorization(refreshToken: string): Promise<void> {
+		this.settings.refreshToken = refreshToken;
+		this.settings.grantedScope = this.settings.driveScope;
+		this.resetConnectionState();
 		this.lastError = "";
 		await this.saveAll();
 		this.renderStatus();
@@ -645,10 +558,7 @@ export default class DriveSyncPlugin extends Plugin {
 		this.settings.refreshToken = "";
 		this.settings.grantedScope = "";
 		if (!Platform.isDesktopApp) this.settings.clientSecret = "";
-		this.drive.clearToken();
-		this.state.remote = undefined;
-		this.massDelete = null;
-		this.authBroken = false;
+		this.resetConnectionState();
 		this.lastError = "";
 		await this.saveAll();
 		this.renderStatus();
@@ -780,15 +690,37 @@ export default class DriveSyncPlugin extends Plugin {
 	}
 
 	async showConflicts() {
-		const files: TFile[] = [];
-		for (const f of this.app.vault.getMarkdownFiles()) {
-			if (hasConflictMarkers(await this.app.vault.cachedRead(f))) files.push(f);
-		}
+		const files = (await findConflictFiles(this.app.vault)) ?? [];
 		if (!files.length) {
 			new Notice("Keine offenen Sync-Konflikte ✓");
 			return;
 		}
 		new ConflictListModal(this.app, files, (f) => this.openNote(f.path)).open();
+	}
+
+	/** Opens the next (step 1) or previous (step -1) note with a sync conflict. */
+	private async jumpToConflict(step: 1 | -1) {
+		const conflicts = (await findConflictFiles(this.app.vault)) ?? [];
+		if (conflicts.length === 0) {
+			new Notice("Keine Notizen mit Sync-Konflikten gefunden!");
+			return;
+		}
+		const cur = this.app.workspace.getActiveFile();
+		const idx = cur ? conflicts.findIndex((f) => f.path === cur.path) : step === 1 ? -1 : 0;
+		const target = (((idx + step) % conflicts.length) + conflicts.length) % conflicts.length;
+		const file = conflicts[target];
+		await this.app.workspace.getLeaf().openFile(file);
+		new Notice(`Konflikt (${target + 1}/${conflicts.length}): ${file.basename}`);
+	}
+
+	/** Copies a note as XML context block for a Claude project. */
+	private async copyNoteAsClaudeContext(f: TFile) {
+		const content = await this.app.vault.cachedRead(f);
+		const safePath = f.path.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+		const safeBody = content.replace(/\]\]>/g, "]]]]><![CDATA[>");
+		const xml = `<context>\n  <note path="${safePath}">\n<![CDATA[\n${safeBody}\n]]>\n  </note>\n</context>`;
+		void navigator.clipboard.writeText(xml);
+		new Notice(`Notiz [[${f.basename}]] als Claude-XML kopiert`);
 	}
 
 	renderStatus() {
@@ -846,68 +778,17 @@ export default class DriveSyncPlugin extends Plugin {
 			// Keep a copy and start with default settings instead of not loading at all.
 			await this.rescueBrokenData(e);
 		}
-		if (!isRecord(data.settings)) data.settings = undefined;
-		if (!isRecord(data.state)) data.state = undefined;
-		const defaults: Settings = {
-				clientId: "",
-				clientSecret: "",
-				refreshToken: "",
-				folderName: `Obsidian – ${this.app.vault.getName()}`,
-				deviceName: defaultDeviceName(),
-				autoSyncMinutes: 2,
-				syncOnStartup: true,
-				syncAfterEdit: true,
-				syncOnResume: true,
-				excludes: ".trash/**\n# Eigene Ausschlüsse, z. B.:\n# Privat/**\n# *.mp4",
-				showNotices: false,
-				logEnabled: true,
-				logFolder: "Sync-Protokoll",
-				logWikiLinks: false,
-				installId: "",
-				backupEnabled: true,
-				backupKeepDays: 30,
-				backupMaxMB: 300,
-				// Phones and tablets have far less memory than computers.
-				maxFileMB: Platform.isMobile ? 200 : 2000,
-				driveScope: "drive",
-				grantedScope: "",
-				config: { enabled: false, settings: true, appearance: true, plugins: true },
-		};
-		this.settings = Object.assign({}, defaults, data.settings);
-		// A value of the wrong type (damaged or hand-edited file) falls back to its default.
-		for (const key of Object.keys(defaults) as (keyof Settings)[]) {
-			if (typeof this.settings[key] !== typeof defaults[key]) (this.settings as any)[key] = defaults[key];
-		}
-		if (this.settings.driveScope !== "drive" && this.settings.driveScope !== "drive.file") this.settings.driveScope = "drive";
-		if (this.settings.grantedScope !== "drive" && this.settings.grantedScope !== "drive.file") this.settings.grantedScope = "";
-		if (!isRecord(this.settings.config)) this.settings.config = defaults.config;
-		if (!(this.settings.backupKeepDays >= 1 && this.settings.backupKeepDays <= 365)) this.settings.backupKeepDays = 30;
-		if (!(this.settings.maxFileMB >= 10 && this.settings.maxFileMB <= 10000)) this.settings.maxFileMB = defaults.maxFileMB;
-		this.settings.folderName = cleanFolderName(this.settings.folderName) || defaults.folderName;
-		if (!(this.settings.backupMaxMB >= 20 && this.settings.backupMaxMB <= 5000)) this.settings.backupMaxMB = 300;
-		if (!(this.settings.autoSyncMinutes >= 0 && this.settings.autoSyncMinutes <= 30)) this.settings.autoSyncMinutes = 2;
-		if (!isSafeSyncPath(this.settings.logFolder.replace(/^\/+|\/+$/g, ""), this.app.vault.configDir)) {
-			this.settings.logFolder = defaults.logFolder;
-		}
-		if (!/^[a-z0-9]{6,32}$/.test(this.settings.installId)) this.settings.installId = newInstallId();
+		const defaults = defaultSettings(this.app.vault.getName(), defaultDeviceName(), Platform.isMobile);
+		this.settings = normalizeSettings(data.settings, defaults, this.app.vault.configDir);
 		this.secrets = new SecretStore(this.app, this.manifest.id, this.settings.installId);
-		const inFile = !!(data.settings?.clientSecret || data.settings?.refreshToken);
+		const inFile = isRecord(data.settings) && !!(data.settings.clientSecret || data.settings.refreshToken);
 		if (this.secrets.available) {
 			// Values still in data.json (older version, or pasted there) win and
 			// are moved to the keychain by the save below.
 			this.settings.clientSecret ||= this.secrets.get("client-secret");
 			this.settings.refreshToken ||= this.secrets.get("refresh-token");
 		}
-		this.settings.config = Object.assign({}, defaults.config, this.settings.config);
-		for (const key of Object.keys(defaults.config) as (keyof ConfigSyncOptions)[]) {
-			if (typeof this.settings.config[key] !== "boolean") this.settings.config[key] = defaults.config[key];
-		}
-		this.state = Object.assign({ base: {}, cache: {}, folderId: "", folderName: "" }, data.state);
-		if (!isRecord(this.state.base)) this.state.base = {};
-		if (!isRecord(this.state.cache)) this.state.cache = {};
-		if (typeof this.state.folderId !== "string") this.state.folderId = "";
-		if (typeof this.state.folderName !== "string") this.state.folderName = "";
-		if (!isRecord(this.state.failures)) this.state.failures = {};
+		this.state = normalizeState(data.state);
 		if (inFile && this.secrets.available) await this.saveAll();
 	}
 
@@ -942,825 +823,4 @@ export default class DriveSyncPlugin extends Plugin {
 		if (this.secrets.set("refresh-token", settings.refreshToken)) settings.refreshToken = "";
 		await this.saveData({ settings, state: this.state } satisfies PluginData);
 	}
-}
-
-const LINK_ACTION = "gdrive-vault-sync";
-
-/** Folder name in Google Drive: no control characters, sensible length. */
-function cleanFolderName(v: unknown): string {
-	// eslint-disable-next-line no-control-regex
-	return typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 200) : "";
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-	return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-class QrModal extends Modal {
-	constructor(app: App, private code: string, private pin: string) {
-		super(app);
-	}
-	onOpen() {
-		const { contentEl } = this;
-		this.titleEl.setText("Weiteres Gerät verbinden");
-		const link = `obsidian://${LINK_ACTION}?code=${encodeURIComponent(this.code)}`;
-		const qr = qrcode(0, "L");
-		qr.addData(link);
-		qr.make();
-		const svg = new DOMParser().parseFromString(
-			qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true }),
-			"image/svg+xml"
-		).documentElement;
-		svg.setAttribute("width", "100%");
-		svg.removeAttribute("height");
-		const box = contentEl.createDiv();
-		box.setCssStyles({
-			background: "#ffffff",
-			padding: "12px",
-			borderRadius: "8px",
-			maxWidth: "340px",
-			margin: "0 auto 12px",
-		});
-		box.appendChild(contentEl.doc.importNode(svg, true));
-
-		const pinBox = contentEl.createDiv({ cls: "gdrive-pin-box" });
-		pinBox.createDiv({ cls: "gdrive-pin-label", text: "Einmal-PIN (nicht im QR-Code enthalten)" });
-		pinBox.createDiv({ cls: "gdrive-pin-value", text: `${this.pin.slice(0, 3)} ${this.pin.slice(3)}` });
-
-		const ol = contentEl.createEl("ol");
-		ol.createEl("li", { text: "Auf dem Tablet/Handy Obsidian mit dem richtigen Vault öffnen – das Plugin muss dort installiert und aktiviert sein." });
-		ol.createEl("li", { text: "Die Kamera-App öffnen und auf diesen QR-Code richten." });
-		ol.createEl("li", { text: "Auf „In Obsidian öffnen“ tippen, die Einmal-PIN eingeben und das Google-Konto bestätigen." });
-		contentEl.createEl("p", {
-			cls: "mod-warning",
-			text: "🔒 Der QR-Code ist per AES-256-GCM verschlüsselt. Teile QR-Code und PIN niemals zusammen (kein gemeinsamer Screenshot) und schließe das Fenster nach dem Scannen.",
-		});
-	}
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
-class PairingPinModal extends Modal {
-	constructor(app: App, private pin: string) {
-		super(app);
-	}
-	onOpen() {
-		const { contentEl } = this;
-		this.titleEl.setText("Verschlüsselter Verbindungscode kopiert");
-		contentEl.createEl("p", {
-			text: "Der verschlüsselte Verbindungscode (ODS2) liegt in deiner Zwischenablage und wird nach 60 Sekunden automatisch gelöscht.",
-		});
-		const pinBox = contentEl.createDiv({ cls: "gdrive-pin-box" });
-		pinBox.createDiv({ cls: "gdrive-pin-label", text: "Einmal-PIN zum Entschlüsseln auf dem Zweitgerät" });
-		pinBox.createDiv({ cls: "gdrive-pin-value", text: `${this.pin.slice(0, 3)} ${this.pin.slice(3)}` });
-		contentEl.createEl("p", {
-			cls: "setting-item-description",
-			text: "Die PIN wird nicht mitkopiert. Gib sie auf dem Zielgerät ein, nachdem du dort den Code eingefügt hast.",
-		});
-		new Setting(contentEl).addButton((b) => b.setButtonText("Fertig").setCta().onClick(() => this.close()));
-	}
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
-class PinPromptModal extends Modal {
-	constructor(
-		app: App,
-		private decrypt: (pin: string) => Promise<Credentials>,
-		private onDecrypted: (creds: Credentials) => Promise<void>
-	) {
-		super(app);
-	}
-	onOpen() {
-		const { contentEl } = this;
-		this.titleEl.setText("Kopplungs-PIN eingeben");
-		contentEl.createEl("p", {
-			text: "Dieser Verbindungscode ist verschlüsselt (ODS2). Gib die 6-stellige Einmal-PIN ein, die auf dem anderen Gerät angezeigt wird.",
-		});
-
-		let pinValue = "";
-		let busy = false;
-		const errEl = contentEl.createDiv({ cls: "gdrive-pin-error" });
-		errEl.hide();
-
-		const submit = async () => {
-			if (busy) return;
-			const cleanPin = pinValue.replace(/\s+/g, "");
-			if (!cleanPin) {
-				errEl.setText("Bitte die Kopplungs-PIN eingeben.");
-				errEl.show();
-				return;
-			}
-			busy = true;
-			errEl.hide();
-			try {
-				const creds = await this.decrypt(cleanPin);
-				this.close();
-				await this.onDecrypted(creds);
-			} catch (e) {
-				errEl.setText((e as Error).message);
-				errEl.show();
-			} finally {
-				busy = false;
-			}
-		};
-
-		new Setting(contentEl)
-			.setName("Einmal-PIN")
-			.addText((t) => {
-				t.setPlaceholder("123 456").onChange((v) => {
-					pinValue = v;
-				});
-				t.inputEl.setAttribute("inputmode", "numeric");
-				t.inputEl.setAttribute("autocomplete", "one-time-code");
-				t.inputEl.addEventListener("keydown", (ev) => {
-					if (ev.key === "Enter") {
-						ev.preventDefault();
-						void submit();
-					}
-				});
-				window.setTimeout(() => t.inputEl.focus(), 0);
-			});
-
-		new Setting(contentEl)
-			.addButton((b) => b.setButtonText("Abbrechen").onClick(() => this.close()))
-			.addButton((b) =>
-				b
-					.setButtonText("Entschlüsseln")
-					.setCta()
-					.onClick(() => void submit())
-			);
-	}
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
-class ConfirmConnectModal extends Modal {
-	constructor(
-		app: App,
-		private email: string,
-		private replaces: boolean,
-		private onConfirm: () => void | Promise<void>
-	) {
-		super(app);
-	}
-	onOpen() {
-		this.titleEl.setText("Mit Google Drive verbinden?");
-		if (this.replaces) {
-			this.contentEl.createEl("p", {
-				cls: "mod-warning",
-				text: "⚠ Dieses Gerät ist bereits verbunden. Die bestehende Verbindung wird ersetzt.",
-			});
-		}
-		this.contentEl.createEl("p", {
-			text: `Dieses Gerät wird mit dem Google-Konto ${this.email || "(unbekannt)"} verbunden. Deine Notizen werden in dessen Google Drive synchronisiert.`,
-		});
-		this.contentEl.createEl("p", {
-			cls: "setting-item-description",
-			text: "Nur bestätigen, wenn das dein eigenes Konto ist und du den Code selbst erzeugt hast.",
-		});
-		new Setting(this.contentEl)
-			.addButton((b) => {
-				b.setButtonText("Abbrechen").onClick(() => this.close());
-				// Enter must not confirm by accident.
-				window.setTimeout(() => b.buttonEl.focus(), 0);
-			})
-			.addButton((b) =>
-				b
-					.setButtonText("Verbinden")
-					.setWarning()
-					.onClick(async () => {
-						this.close();
-						await this.onConfirm();
-					})
-			);
-	}
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
-class ConfirmDisconnectModal extends Modal {
-	constructor(app: App, private onConfirm: () => void | Promise<void>) {
-		super(app);
-	}
-	onOpen() {
-		this.titleEl.setText("Alle Geräte abmelden?");
-		this.contentEl.createEl("p", {
-			text: "Das Google Drive OAuth-Token wird bei Google widerrufen. Alle verbundenen Geräte (Computer, Handy, Tablet) werden abgemeldet und können nicht mehr synchronisieren.",
-		});
-		this.contentEl.createEl("p", {
-			cls: "setting-item-description",
-			text: "Deine Notizen im lokalen Vault und in Google Drive bleiben vollständig erhalten.",
-		});
-		new Setting(this.contentEl)
-			.addButton((b) => {
-				b.setButtonText("Abbrechen").onClick(() => this.close());
-				window.setTimeout(() => b.buttonEl.focus(), 0);
-			})
-			.addButton((b) =>
-				b
-					.setButtonText("Alle Geräte abmelden")
-					.setWarning()
-					.onClick(async () => {
-						this.close();
-						await this.onConfirm();
-					})
-			);
-	}
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
-class DevicesOverviewModal extends Modal {
-	constructor(app: App, private plugin: DriveSyncPlugin) {
-		super(app);
-	}
-	async onOpen() {
-		this.titleEl.setText("Angemeldete Geräte & Synchronisierung");
-		const { contentEl } = this;
-		contentEl.empty();
-
-		const logFolder = (this.plugin.settings.logFolder || "Sync-Protokoll").replace(/^\/+|\/+$/g, "") || "Sync-Protokoll";
-		const ownLog = this.plugin.ownLogPath();
-		const files = this.app.vault.getFiles();
-		const logFiles = files.filter(
-			(f) => f.path.startsWith(logFolder + "/") && !f.path.slice(logFolder.length + 1).includes("/") && f.extension === "md"
-		);
-
-		contentEl.createEl("p", {
-			cls: "setting-item-description",
-			text: "Übersicht aller Geräte, die Notizen in deinen Google Drive Vault synchronisieren. Jedes Gerät schreibt in ein eigenes Protokoll.",
-		});
-
-		const currentDevice = this.plugin.settings.deviceName || "Dieses Gerät";
-
-		// Dieses Gerät
-		const thisDevEl = contentEl.createDiv({ cls: "setting-item" });
-		const thisInfo = thisDevEl.createDiv({ cls: "setting-item-info" });
-		thisInfo.createDiv({ cls: "setting-item-name", text: `💻 ${currentDevice} (Dieses Gerät)` });
-		thisInfo.createDiv({
-			cls: "setting-item-description",
-			text: `Status: ${this.plugin.isConnected() ? "Aktiv verbunden ✓" : "Nicht verbunden"} · Google Drive Ordner: ${this.plugin.settings.folderName}`,
-		});
-
-		// Erkannte andere Geräte aus Log-Dateien
-		const otherLogs = logFiles.filter((f) => f.path !== ownLog);
-		if (otherLogs.length > 0) {
-			contentEl.createEl("h4", { text: "Erkannte synchronisierende Geräte im Vault:" });
-			for (const f of otherLogs) {
-				const devName = f.basename;
-
-				const devEl = contentEl.createDiv({ cls: "setting-item" });
-				const devInfo = devEl.createDiv({ cls: "setting-item-info" });
-				devInfo.createDiv({ cls: "setting-item-name", text: `📱 ${devName}` });
-				const mtime = new Date(f.stat.mtime).toLocaleString();
-				devInfo.createDiv({
-					cls: "setting-item-description",
-					text: `Letzter Sync: ${mtime} · Protokolldatei: ${f.path}`,
-				});
-			}
-		}
-
-		new Setting(contentEl)
-			.setName("Alle Geräte abmelden")
-			.setDesc("Widerruft die Google Drive Autorisierung für alle Geräte gleichzeitig.")
-			.addButton((b) =>
-				b
-					.setButtonText("Alle Geräte abmelden")
-					.setWarning()
-					.onClick(() => {
-						this.close();
-						this.plugin.confirmDisconnectAll();
-					})
-			);
-	}
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
-class BackupListModal extends FuzzySuggestModal<BackupEntry> {
-	constructor(app: App, private entries: BackupEntry[], private choose: (b: BackupEntry) => void) {
-		super(app);
-		this.setPlaceholder(`${entries.length} Sicherung(en) – Datei oder Datum eingeben, auswählen zum Wiederherstellen`);
-	}
-	getItems() {
-		return this.entries;
-	}
-	getItemText(b: BackupEntry) {
-		const kb = b.size < 1024 ? `${b.size} B` : `${Math.round(b.size / 1024)} KB`;
-		return `${b.original} — Stand vor ${formatDateTime(new Date(b.time))} (${kb})`;
-	}
-	onChooseItem(b: BackupEntry) {
-		this.choose(b);
-	}
-}
-
-class FailureListModal extends FuzzySuggestModal<[string, FailureEntry]> {
-	constructor(
-		app: App,
-		private entries: [string, FailureEntry][],
-		private open_: (path: string) => void,
-		private retry: () => void
-	) {
-		super(app);
-		this.setPlaceholder(
-			`${entries.length} zurückgestellte Datei(en) – auswählen zum Öffnen. Manuell synchronisieren versucht alle erneut.`
-		);
-		this.setInstructions([
-			{ command: "↵", purpose: "Datei öffnen" },
-			{ command: "Statusleiste", purpose: "klicken = alle jetzt erneut versuchen" },
-		]);
-	}
-	getItems() {
-		return this.entries;
-	}
-	getItemText([path, f]: [string, FailureEntry]) {
-		const next = new Date(f.nextTry);
-		const pad = (n: number) => String(n).padStart(2, "0");
-		const when = f.nextTry <= Date.now() ? "beim nächsten Lauf" : `ab ${pad(next.getHours())}:${pad(next.getMinutes())}`;
-		return `${path}${f.folder ? "/" : ""} — ${f.error} (${f.count}×, nächster Versuch ${when})`;
-	}
-	onChooseItem([path]: [string, FailureEntry]) {
-		this.open_(path);
-	}
-}
-
-class ConflictListModal extends FuzzySuggestModal<TFile> {
-	constructor(app: App, private files: TFile[], private choose: (f: TFile) => void) {
-		super(app);
-		this.setPlaceholder(`${files.length} Notiz(en) mit Sync-Konflikten – auswählen zum Öffnen`);
-	}
-	getItems() {
-		return this.files;
-	}
-	getItemText(f: TFile) {
-		return f.path;
-	}
-	onChooseItem(f: TFile) {
-		this.choose(f);
-	}
-}
-
-class DriveSyncSettingTab extends PluginSettingTab {
-	constructor(app: App, private plugin: DriveSyncPlugin) {
-		super(app, plugin);
-	}
-
-	display(): void {
-		const { containerEl } = this;
-		const p = this.plugin;
-		const s = p.settings;
-		containerEl.empty();
-
-		// Header with the installed version
-		const releases = "https://github.com/4ndr345geo/claude-obsidian-sync/releases";
-		new Setting(containerEl)
-			.setName(p.manifest.name)
-			.setDesc(`Installierte Version: ${p.manifest.version}`)
-			.addExtraButton((b) =>
-				b
-					.setIcon("external-link")
-					.setTooltip("Alle Versionen und Änderungen auf GitHub")
-					.onClick(() => window.open(releases))
-			);
-
-		containerEl.createEl("h3", { text: "Verbindung" });
-		const status = containerEl.createDiv({ cls: "setting-item-description" });
-		status.setText(
-			p.isConnected()
-				? `✓ Verbunden. Ordner in Google Drive: „${s.folderName}“`
-				: "Nicht verbunden. Anleitung: siehe README des Plugins."
-		);
-		containerEl.createDiv({
-			cls: "setting-item-description",
-			text: p.usesKeychain()
-				? "Zugangsdaten: im Schlüsselbund von Obsidian gespeichert, nicht im Vault-Ordner."
-				: `Zugangsdaten: unverschlüsselt in ${this.app.vault.configDir}/plugins/${p.manifest.id}/data.json ` +
-					"(diese Obsidian-Version hat keinen Schlüsselbund – ab 1.11.4 werden sie dorthin verschoben).",
-		});
-
-		if (Platform.isDesktopApp) {
-			new Setting(containerEl)
-				.setName("OAuth Client-ID")
-				.setDesc("Aus der Google Cloud Console (Typ „Desktop-App“).")
-				.addText((t) =>
-					t.setValue(s.clientId).onChange(async (v) => {
-						s.clientId = v.trim();
-						await p.saveAll();
-					})
-				);
-			new Setting(containerEl).setName("OAuth Client-Secret").addText((t) => {
-				t.inputEl.type = "password";
-				t.setValue(s.clientSecret).onChange(async (v) => {
-					s.clientSecret = v.trim();
-					await p.saveAll();
-				});
-			});
-			new Setting(containerEl)
-				.setName("Google-Drive-Berechtigung")
-				.setDesc(
-					"„Vollzugriff (drive)“ wird benötigt, damit auch direkt in Google Drive (z. B. von Claude oder im Browser) erstellte .md-Dateien und Unterordner synchronisiert werden. " +
-						"Nach einer Umstellung einmalig unten auf „Verbinden“ klicken (und in der Google Cloud Console unter Datenzugriff ggf. .../auth/drive hinzufügen)."
-				)
-				.addDropdown((d) =>
-					d
-						.addOption("drive", "Vollzugriff (drive) – für Claude & Drive-Web")
-						.addOption("drive.file", "Minimal (drive.file) – nur Plugin-Dateien")
-						.setValue(s.driveScope)
-						.onChange(async (v) => {
-							s.driveScope = v === "drive.file" ? "drive.file" : "drive";
-							await p.saveAll();
-							this.display();
-						})
-				);
-			if (p.isConnected() && s.driveScope === "drive" && s.grantedScope !== "drive") {
-				containerEl.createEl("p", {
-					cls: "mod-warning",
-					text:
-						s.grantedScope === "drive.file"
-							? "⚠ Die aktive Anmeldung nutzt noch „drive.file“: Dateien, die Claude oder Google Drive selbst erstellt haben, bleiben unsichtbar. Bitte jetzt einmalig auf „Verbinden“ klicken."
-							: "⚠ Bestehende Verbindung stammt aus einer älteren Version (vermutlich „drive.file“). Damit von Claude oder in Drive erstellte .md-Dateien synchronisiert werden, bitte einmalig auf „Verbinden“ klicken.",
-				});
-			}
-			new Setting(containerEl)
-				.setName(p.isConnected() ? "Neu verbinden" : "Mit Google Drive verbinden")
-				.setDesc("Öffnet den Browser zur Google-Anmeldung.")
-				.addButton((b) =>
-					b
-						.setButtonText("Verbinden")
-						.setCta()
-						.onClick(async () => {
-							if (!s.clientId || !s.clientSecret) {
-								new Notice("Bitte zuerst Client-ID und Client-Secret eintragen.");
-								return;
-							}
-							try {
-								const refreshToken = await authorizeDesktop(
-									s.clientId,
-									s.clientSecret,
-									scopeUrl(s.driveScope)
-								);
-								await p.applyDesktopAuthorization(refreshToken);
-								new Notice("Mit Google Drive verbunden ✓");
-								this.display();
-								p.sync(true);
-							} catch (e) {
-								new Notice(`Verbindung fehlgeschlagen: ${(e as Error).message}`, 8000);
-							}
-						})
-				);
-		}
-
-		if (p.isConnected()) {
-			new Setting(containerEl)
-				.setName("Weiteres Gerät verbinden")
-				.setDesc(
-					"QR-Code mit der Kamera von iPad/iPhone/Android scannen – oder den verschlüsselten Code (ODS2) kopieren. " +
-						"Geschützt durch eine 6-stellige Einmal-PIN."
-				)
-				.addButton((b) =>
-					b
-						.setButtonText("QR-Code anzeigen")
-						.setCta()
-						.onClick(() => void p.showQrModal())
-				)
-				.addButton((b) =>
-					b.setButtonText("Code kopieren").onClick(async () => {
-						const { code: copied, pin } = await p.encryptedConnection();
-						await navigator.clipboard.writeText(copied);
-						new PairingPinModal(this.app, pin).open();
-						// Best effort: do not leave the code in the clipboard (history, cloud clipboard).
-						window.setTimeout(async () => {
-							try {
-								if ((await navigator.clipboard.readText()) === copied) await navigator.clipboard.writeText("");
-							} catch {
-								/* clipboard not readable (e.g. app in background) */
-							}
-						}, 60_000);
-					})
-				);
-		}
-
-		let code = "";
-		new Setting(containerEl)
-			.setName("Verbindungscode einfügen")
-			.setDesc(
-				"Für Handy/Tablet (unterstützt verschlüsselte ODS2:-Codes mit PIN sowie ältere ODS1:-Codes). Einfacher: am Computer „QR-Code anzeigen“ wählen."
-			)
-			.addText((t) => t.setPlaceholder("ODS2:…").onChange((v) => (code = v)))
-			.addButton((b) =>
-				b.setButtonText("Übernehmen").onClick(() => p.connectWithCode(code, () => this.display()))
-			);
-
-		if (p.isConnected()) {
-			new Setting(containerEl)
-				.setName("Graphische Sync-Zentrale öffnen")
-				.setDesc("Öffnet das interaktive Dashboard mit Netzwerk-Topologie, aktiven Geräten und Kontrollzentrum.")
-				.addButton((b) =>
-					b
-						.setButtonText("Sync-Zentrale öffnen")
-						.setCta()
-						.onClick(() => {
-							void p.openSyncDashboard();
-						})
-				);
-
-			new Setting(containerEl)
-				.setName("Angemeldete Geräte anzeigen")
-				.setDesc("Öffnet die Übersicht aller synchronisierenden Geräte, deren Status und letzter Sync.")
-				.addButton((b) =>
-					b.setButtonText("Geräte-Übersicht öffnen").onClick(() => {
-						new DevicesOverviewModal(this.app, p).open();
-					})
-				);
-
-			new Setting(containerEl)
-				.setName("Dieses Gerät trennen")
-				.setDesc("Trennt nur dieses einzelne Gerät von Google Drive. Andere Geräte bleiben synchronisiert.")
-				.addButton((b) =>
-					b
-						.setButtonText("Dieses Gerät trennen")
-						.setWarning()
-						.onClick(async () => {
-							await p.disconnectLocalOnly();
-							this.display();
-						})
-				);
-
-			new Setting(containerEl)
-				.setName("Alle Geräte abmelden")
-				.setDesc("Widerruft das Google-OAuth-Token. Meldet alle synchronisierenden Geräte (Desktop, Handy, Tablet) gleichzeitig ab.")
-				.addButton((b) =>
-					b
-						.setButtonText("Alle Geräte abmelden")
-						.setWarning()
-						.onClick(() => {
-							p.confirmDisconnectAll(() => this.display());
-						})
-				);
-		}
-
-		containerEl.createEl("h3", { text: "Synchronisierung" });
-
-		new Setting(containerEl)
-			.setName("Ordnername in Google Drive")
-			.setDesc("Muss auf allen Geräten gleich sein.")
-			.addText((t) =>
-				t.setValue(s.folderName).onChange(async (v) => {
-					s.folderName = cleanFolderName(v) || s.folderName;
-					await p.saveAll();
-				})
-			);
-
-		new Setting(containerEl)
-			.setName("Gerätename")
-			.setDesc("Erscheint im Namen von Konfliktkopien.")
-			.addText((t) =>
-				t.setValue(s.deviceName).onChange(async (v) => {
-					s.deviceName = v.trim() || defaultDeviceName();
-					await p.saveAll();
-				})
-			);
-
-		new Setting(containerEl)
-			.setName("Automatisch synchronisieren alle … Minuten")
-			.setDesc("0 = aus")
-			.addSlider((sl) =>
-				sl
-					.setLimits(0, 30, 1)
-					.setValue(s.autoSyncMinutes)
-					.setDynamicTooltip()
-					.onChange(async (v) => {
-						s.autoSyncMinutes = v;
-						await p.saveAll();
-						p.restartInterval();
-					})
-			);
-
-		const toggle = (name: string, desc: string, key: "syncOnStartup" | "syncAfterEdit" | "syncOnResume" | "showNotices") =>
-			new Setting(containerEl)
-				.setName(name)
-				.setDesc(desc)
-				.addToggle((t) =>
-					t.setValue(s[key]).onChange(async (v) => {
-						s[key] = v;
-						await p.saveAll();
-					})
-				);
-		toggle("Beim Start synchronisieren", "Empfohlen.", "syncOnStartup");
-		toggle("Nach dem Bearbeiten synchronisieren", "10 Sekunden nach der letzten Änderung. Empfohlen.", "syncAfterEdit");
-		toggle("Beim Zurückkehren in die App synchronisieren", "Wichtig für Handy und Tablet.", "syncOnResume");
-		toggle("Meldung bei jeder Synchronisierung", "Zeigt eine Meldung, wenn Dateien übertragen wurden.", "showNotices");
-
-		containerEl.createEl("h3", { text: "Einstellungen (.obsidian) synchronisieren" });
-		const cfg = s.config;
-		const cfgToggle = (name: string, desc: string, key: keyof ConfigSyncOptions, refresh = false) =>
-			new Setting(containerEl)
-				.setName(name)
-				.setDesc(desc)
-				.addToggle((t) =>
-					t.setValue(cfg[key]).onChange(async (v) => {
-						cfg[key] = v;
-						await p.saveAll();
-						if (refresh) this.display();
-					})
-				);
-		cfgToggle(
-			"Einstellungen synchronisieren",
-			"Überträgt Obsidian-Einstellungen, Themes und Plugins auf alle Geräte. Auf jedem Gerät einschalten, " +
-				"zuerst auf dem Gerät mit den besten Einstellungen. Fensterlayout und der Zugang dieses Plugins bleiben " +
-				"immer gerätespezifisch.",
-			"enabled",
-			true
-		);
-		if (cfg.enabled) {
-			cfgToggle("Allgemeine Einstellungen", "Editor, Dateien & Links, Tastenkürzel, Kern-Plugins, Lesezeichen …", "settings");
-			cfgToggle("Darstellung", "Themes und CSS-Snippets", "appearance");
-			cfgToggle("Community-Plugins", "Installierte Plugins, ob sie aktiv sind, und ihre Einstellungen", "plugins");
-		}
-
-		containerEl.createEl("h3", { text: "Protokoll" });
-		new Setting(containerEl)
-			.setName("Sync-Protokoll schreiben")
-			.setDesc(
-				`Jedes Gerät schreibt in eine eigene Notiz („${s.logFolder}/${s.deviceName}.md“). So kannst du z. B. am ` +
-					"Computer nachlesen, was auf dem iPad passiert ist. Einträge nur bei Übertragungen und Fehlern."
-			)
-			.addToggle((t) =>
-				t.setValue(s.logEnabled).onChange(async (v) => {
-					s.logEnabled = v;
-					await p.saveAll();
-					this.display();
-				})
-			)
-			.addButton((b) => b.setButtonText("Öffnen").onClick(() => p.openLog()));
-		if (s.logEnabled) {
-			new Setting(containerEl)
-				.setName("Ordner für Protokolle")
-				.setDesc("Auf allen Geräten gleich lassen.")
-				.addText((t) =>
-					t.setValue(s.logFolder).onChange(async (v) => {
-						const folder = v.trim().replace(/^\/+|\/+$/g, "");
-						s.logFolder = isSafeSyncPath(folder, this.app.vault.configDir) ? folder : "Sync-Protokoll";
-						await p.saveAll();
-					})
-				);
-
-			new Setting(containerEl)
-				.setName("Wiki-Links im Sync-Protokoll verwenden")
-				.setDesc(
-					"Standardmäßig deaktiviert, damit Sync-Protokolle der Rechner nicht als riesige Knotenpunkte in der Graphensicht erscheinen. " +
-						"Deaktiviert werden Dateipfade als neutraler Text formatiert."
-				)
-				.addToggle((t) =>
-					t.setValue(s.logWikiLinks).onChange(async (v) => {
-						s.logWikiLinks = v;
-						await p.saveAll();
-						this.display();
-					})
-				)
-				.addButton((b) =>
-					b.setButtonText("Alte Links bereinigen").onClick(async () => {
-						const count = await p.cleanAllLogWikiLinks();
-						new Notice(
-							count > 0
-								? `${count} Protokolldatei(en) von Wiki-Links bereinigt ✓`
-								: "Alle Sync-Protokolle sind bereits bereinigt ✓"
-						);
-					})
-				);
-		}
-
-		containerEl.createEl("h3", { text: "Sicherungen" });
-		new Setting(containerEl)
-			.setName("Lokale Sicherung vor dem Überschreiben")
-			.setDesc(
-				"Bevor die Synchronisierung eine Datei auf diesem Gerät überschreibt oder löscht, wird die bisherige Version " +
-					`in ${this.app.vault.configDir}/sync-history gesichert (nur auf diesem Gerät, bleibt auch nach dem Deinstallieren erhalten). ` +
-					"Zurückholen: Befehl „Frühere Version aus lokaler Sicherung wiederherstellen“."
-			)
-			.addToggle((t) =>
-				t.setValue(s.backupEnabled).onChange(async (v) => {
-					s.backupEnabled = v;
-					await p.saveAll();
-					this.display();
-				})
-			)
-			.addButton((b) => b.setButtonText("Anzeigen").onClick(() => p.showBackups()));
-		if (s.backupEnabled) {
-			new Setting(containerEl)
-				.setName("Sicherungen aufbewahren (Tage)")
-				.addSlider((sl) =>
-					sl
-						.setLimits(1, 90, 1)
-						.setValue(s.backupKeepDays)
-						.setDynamicTooltip()
-						.onChange(async (v) => {
-							s.backupKeepDays = v;
-							await p.saveAll();
-						})
-				);
-			new Setting(containerEl)
-				.setName("Höchstens belegter Speicher (MB)")
-				.setDesc("Darüber werden die ältesten Sicherungen entfernt. Einzelne Dateien über einem Viertel davon (max. 50 MB) werden nicht gesichert.")
-				.addSlider((sl) =>
-					sl
-						.setLimits(50, 2000, 50)
-						.setValue(s.backupMaxMB)
-						.setDynamicTooltip()
-						.onChange(async (v) => {
-							s.backupMaxMB = v;
-							await p.saveAll();
-						})
-				);
-		}
-
-		containerEl.createEl("h3", { text: "Erweitert" });
-		new Setting(containerEl)
-			.setName("Größte Datei, die auf diesem Gerät synchronisiert wird (MB)")
-			.setDesc(
-				"Schutz vor Speichermangel: Größere Dateien werden hier weder gelesen noch heruntergeladen und nicht gelöscht. " +
-					"Notizen über 15 MB werden nie als Text zusammengeführt. Standard: 200 MB auf Handy/Tablet, 2000 MB am Computer."
-			)
-			.addSlider((sl) =>
-				sl
-					.setLimits(10, 2000, 10)
-					.setValue(Math.min(s.maxFileMB, 2000))
-					.setDynamicTooltip()
-					.onChange(async (v) => {
-						s.maxFileMB = v;
-						await p.saveAll();
-					})
-			);
-		new Setting(containerEl)
-			.setName("Ausschließen")
-			.setDesc(
-				"Ein Muster pro Zeile, z. B. „Privat/**“, „*.mp4“ oder für ein einzelnes Plugin " +
-					"„.obsidian/plugins/obsidian-git/**“."
-			)
-			.addTextArea((t) => {
-				t.inputEl.rows = 5;
-				t.setValue(s.excludes).onChange(async (v) => {
-					s.excludes = v;
-					await p.saveAll();
-				});
-			});
-	}
-}
-
-/** Asks what to do after a safety stop: delete, keep (and copy back), or nothing for now. */
-function confirmMassDelete(app: App, e: MassDeleteError): Promise<"delete" | "keep" | "cancel"> {
-	return new Promise((resolve) => {
-		let answer: "delete" | "keep" | "cancel" = "cancel";
-		const m = new Modal(app);
-		m.titleEl.setText(e.config ? "Viele Einstellungsdateien löschen?" : "Viele Dateien löschen?");
-		m.contentEl.createEl("p", { text: e.message });
-		m.contentEl.createEl("p", {
-			cls: "setting-item-description",
-			text: e.config
-				? "Richtig, wenn du auf einem Gerät mehrere Plugins oder Themes deinstalliert hast. Falsch, wenn auf einem " +
-					"anderen Gerät noch eine Plugin-Version vor 1.3.0 läuft – sie löscht Einstellungsdateien irrtümlich in " +
-					"Google Drive. Dann dort zuerst das Plugin aktualisieren (Einstellungen zeigen „Installierte Version“) " +
-					"und hier „Behalten“ wählen."
-				: "Das passiert z. B., wenn der Ordner in Google Drive geleert oder ersetzt wurde oder der Vault auf diesem " +
-					"Gerät nicht vollständig geladen ist. Nur löschen, wenn du die Dateien wirklich gelöscht hast.",
-		});
-		m.contentEl.createEl("p", {
-			cls: "setting-item-description",
-			text:
-				"„Behalten und wiederherstellen“: Nichts wird gelöscht. Was auf einer Seite fehlt, wird von der anderen " +
-				"wieder übertragen. Gelöschte Dateien liegen außerdem in .obsidian/sync-history.",
-		});
-		new Setting(m.contentEl)
-			.addButton((b) => {
-				b.setButtonText("Abbrechen").onClick(() => m.close());
-				window.setTimeout(() => b.buttonEl.focus(), 0);
-			})
-			.addButton((b) =>
-				b
-					.setButtonText("Behalten und wiederherstellen")
-					.setCta()
-					.onClick(() => {
-						answer = "keep";
-						m.close();
-					})
-			)
-			.addButton((b) =>
-				b
-					.setButtonText(`${e.local + e.remote} Dateien löschen`)
-					.setWarning()
-					.onClick(() => {
-						answer = "delete";
-						m.close();
-					})
-			);
-		m.onClose = () => resolve(answer);
-		m.open();
-	});
 }
