@@ -90,8 +90,10 @@ das Refresh-Token (damit kann man dauerhaft auf den Sync-Ordner in Google Drive 
 
 **Verbindungscode und QR-Code sind per Einmal-PIN verschlüsselt (`ODS3:`).** Beim Erzeugen eines
 QR-Codes oder beim Kopieren des Verbindungscodes werden die Zugangsdaten lokal mit AES-256-GCM
-und einer zufälligen 8-stelligen Einmal-PIN aus Großbuchstaben und Ziffern verschlüsselt (ohne die
-verwechselbaren Zeichen 0/O und 1/I, also 32⁸ ≈ 1,1 Billionen Möglichkeiten). Der Schlüssel wird
+und einer zufälligen Einmal-PIN wie `HUTofenRADmais47!` verschlüsselt: vier Wörter aus einer Liste von
+1024 kurzen deutschen Wörtern (ohne Umlaute und ß), zwei Ziffern und eines der Zeichen `! ? & @`, also
+1024⁴ · 100 · 4 ≈ 440 Billionen Möglichkeiten. Die Wörter stehen abwechselnd in GROSS- und kleinbuchstaben,
+damit man sie leichter auseinanderhält. Bei der Eingabe sind Groß-/Kleinschreibung und Leerzeichen egal. Der Schlüssel wird
 mit PBKDF2-SHA256 und 600.000 Runden abgeleitet, damit jeder Rateversuch absichtlich teuer ist.
 Die PIN wird nur auf dem Bildschirm angezeigt und ist weder im QR-Code noch in der Zwischenablage
 enthalten. Trotzdem QR-Code und PIN niemals gemeinsam fotografieren oder weitergeben. Nach „Code
@@ -257,7 +259,7 @@ und `main.js`, `manifest.json` und `styles.css` hineinkopieren. Danach Obsidian 
 **Auf Handy/Tablet, per QR-Code (empfohlen):** Auf dem Tablet/Handy Obsidian mit dem Vault öffnen
 (Plugin installiert und aktiviert). Am Computer auf **„QR-Code anzeigen“** klicken. Mit der
 **Kamera-App** des Tablets/Handys scannen und auf **„In Obsidian öffnen“** tippen. Danach die
-am Computer angezeigte **Einmal-PIN** (8 Zeichen, z. B. `K7QM-3XTP`) eingeben und das Google-Konto bestätigen.
+am Computer angezeigte **Einmal-PIN** (z. B. `HUTofenRADmais47!`) eingeben und das Google-Konto bestätigen.
 
 **Alternativ per Code:** Am Computer auf **„Code kopieren“** klicken (kopiert den verschlüsselten
 `ODS3:`-Code und zeigt die Einmal-PIN an) und auf dem Gerät unter **„Verbindungscode einfügen“**

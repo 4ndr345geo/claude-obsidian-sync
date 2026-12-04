@@ -1,5 +1,6 @@
 import { Platform, requestUrl } from "obsidian";
 import type { Credentials } from "./drive";
+import { PIN_WORDS } from "./pinWords";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -127,7 +128,8 @@ const IV_BYTES = 12;
  * plugin versions can still be imported.
  *
  * - ODS2: 6-digit PIN, PBKDF2-SHA256 with 150,000 iterations
- * - ODS3: 8-character PIN from PIN_ALPHABET (40 bits), PBKDF2-SHA256 with 600,000 iterations
+ * - ODS3: word PIN like "HUTofenRADmais47!" (see generatePairingPin, about 48.6 bits),
+ *         PBKDF2-SHA256 with 600,000 iterations
  */
 interface EncryptedFormat {
 	prefix: string;
@@ -154,21 +156,19 @@ function encryptedFormatOf(code: string): EncryptedFormat | undefined {
 	return ENCRYPTED_FORMATS.find((f) => code.startsWith(f.prefix));
 }
 
+/** Number of random words in a pairing PIN. */
+export const PIN_WORD_COUNT = 4;
+/** Special characters at the end of a PIN: on the first symbol page of phone keyboards. */
+export const PIN_SPECIALS = "!?&@";
+
 /**
- * Characters of a pairing PIN: digits and capital letters without the easily
- * confused 0/O and 1/I. 32 characters, so each one carries exactly 5 bits.
+ * The case pattern of a PIN (word 1 and 3 in capitals, 2 and 4 in small
+ * letters) only shows where words begin; it is fixed and therefore adds no
+ * security. Typed PINs are compared in small letters without spaces and
+ * dashes, so "hut ofen rad mais 47!" works just like "HUTofenRADmais47!".
  */
-export const PIN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-export const PIN_LENGTH = 8;
-
-/** Uppercase, without spaces and dashes, so "abcd efgh" and "ABCD-EFGH" are the same PIN. */
 export function normalizePairingPin(pin: string): string {
-	return pin.toUpperCase().replace(/[\s-]+/g, "");
-}
-
-/** "ABCD-EFGH" for display; other lengths stay as they are. */
-export function formatPairingPin(pin: string): string {
-	return pin.length === PIN_LENGTH ? `${pin.slice(0, 4)}-${pin.slice(4)}` : pin;
+	return pin.toLowerCase().replace(/[\s-]+/g, "");
 }
 
 function decodeBase64Url(input: string): Uint8Array {
@@ -195,10 +195,30 @@ function validateCredentialsTuple(parsed: unknown): Credentials {
 	return { clientId, clientSecret, refreshToken };
 }
 
-/** Generates a uniformly distributed 8-character pairing PIN (40 bits) via WebCrypto CSPRNG. */
+/** Uniformly distributed random integer in [0, n) from WebCrypto (rejection sampling, no modulo bias). */
+function randomBelow(n: number): number {
+	const limit = Math.floor(0x1_0000_0000 / n) * n;
+	const buf = new Uint32Array(1);
+	for (;;) {
+		crypto.getRandomValues(buf);
+		if (buf[0] < limit) return buf[0] % n;
+	}
+}
+
+/**
+ * Generates a pairing PIN like "HUTofenRADmais47!": 4 random words from
+ * PIN_WORDS (1024 = 10 bits each), 2 random digits (6.6 bits) and one of
+ * PIN_SPECIALS (2 bits) – about 48.6 bits, all from WebCrypto's CSPRNG.
+ */
 export function generatePairingPin(): string {
-	// 256 is a multiple of 32: masking the low 5 bits keeps every character equally likely.
-	return Array.from(crypto.getRandomValues(new Uint8Array(PIN_LENGTH)), (b) => PIN_ALPHABET[b & 31]).join("");
+	let pin = "";
+	for (let i = 0; i < PIN_WORD_COUNT; i++) {
+		const word = PIN_WORDS[randomBelow(PIN_WORDS.length)];
+		pin += i % 2 === 0 ? word.toUpperCase() : word;
+	}
+	pin += String(randomBelow(100)).padStart(2, "0");
+	pin += PIN_SPECIALS[randomBelow(PIN_SPECIALS.length)];
+	return pin;
 }
 
 async function deriveAesKey(
@@ -237,7 +257,9 @@ export async function exportEncryptedConnection(
 	pin?: string
 ): Promise<{ code: string; pin: string }> {
 	const format = FORMAT_V3;
-	const resolvedPin = format.normalizePin(pin ?? generatePairingPin());
+	// The PIN is shown as generated ("HUTofenRADmais47!"); the key uses its normalised form.
+	const displayPin = (pin ?? generatePairingPin()).trim();
+	const resolvedPin = format.normalizePin(displayPin);
 	if (resolvedPin.length < 4) {
 		throw new Error("Kopplungs-PIN muss mindestens 4 Zeichen lang sein.");
 	}
@@ -252,7 +274,7 @@ export async function exportEncryptedConnection(
 	);
 	const cipherBytes = new Uint8Array(cipherBuf);
 	const code = `${format.prefix}${base64url(salt)}.${base64url(iv)}.${base64url(cipherBytes)}`;
-	return { code, pin: resolvedPin };
+	return { code, pin: displayPin };
 }
 
 /** Decrypts and validates an ODS2/ODS3 pairing code using the provided PIN. */

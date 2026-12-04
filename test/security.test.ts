@@ -3,15 +3,15 @@ import assert from "node:assert/strict";
 import {
   exportConnection,
   exportEncryptedConnection,
-  formatPairingPin,
   generatePairingPin,
   normalizePairingPin,
-  PIN_ALPHABET,
+  PIN_SPECIALS,
   importConnection,
   importEncryptedConnection,
   isEncryptedConnection,
 } from "../src/auth";
 import { makeConfigFilter } from "../src/config";
+import { PIN_WORDS } from "../src/pinWords";
 import { mergeJson } from "../src/merge";
 import { cleanDeviceName, isSafeSyncPath } from "../src/paths";
 import { SecretStore } from "../src/secrets";
@@ -105,10 +105,10 @@ test("Verbindungscode: nur gültige Codes werden angenommen", () => {
 
 test("Verschlüsselter Verbindungscode (ODS3): AES-GCM Roundtrip und Einmal-PIN", async () => {
   const pin = generatePairingPin();
-  assert.match(pin, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+  assert.match(pin, /^[A-Z]{3,5}[a-z]{3,5}[A-Z]{3,5}[a-z]{3,5}\d{2}[!?&@]$/);
   const c = { clientId: "client-id.apps.googleusercontent.com", clientSecret: "sec-123", refreshToken: "1//ref-tok" };
   const exported = await exportEncryptedConnection(c);
-  assert.match(exported.pin, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+  assert.match(exported.pin, /^[A-Z]{3,5}[a-z]{3,5}[A-Z]{3,5}[a-z]{3,5}\d{2}[!?&@]$/);
   assert.ok(exported.code.startsWith("ODS3:"));
   assert.ok(isEncryptedConnection(exported.code));
   assert.ok(!exported.code.includes(c.refreshToken));
@@ -131,17 +131,32 @@ test("Verschlüsselter Verbindungscode (ODS3): falscher PIN oder Manipulation wi
   await assert.rejects(importEncryptedConnection("ODS3:invalid", "654321"), /Ungültiger Verbindungscode/);
 });
 
-test("Kopplungs-PIN: Klein-/Großschreibung, Leerzeichen und Bindestrich sind egal", async () => {
+test("Kopplungs-PIN: Groß-/Kleinschreibung, Leerzeichen und Bindestriche sind egal", async () => {
   const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
   const { code, pin } = await exportEncryptedConnection(c);
-  const typed = formatPairingPin(pin).toLowerCase().replace("-", " - ");
+  const m = pin.match(/^([A-Z]+)([a-z]+)([A-Z]+)([a-z]+)(\d\d.)$/)!;
+  const typed = `${m[1].toLowerCase()} ${m[2].toUpperCase()} - ${m[3]} ${m[4]} ${m[5]}`;
   assert.deepEqual(await importEncryptedConnection(code, typed), c);
-  assert.equal(normalizePairingPin(" ab cd-EF gh "), "ABCDEFGH");
-  assert.equal(PIN_ALPHABET.length, 32);
-  for (const ch of "01OI") assert.ok(!PIN_ALPHABET.includes(ch), ch);
-  const seen = new Set<string>();
-  for (let i = 0; i < 200; i++) for (const ch of generatePairingPin()) seen.add(ch);
-  assert.equal(seen.size, 32, "alle Zeichen kommen vor");
+  assert.equal(normalizePairingPin(" HUT ofen-RAD mais 47! "), "hutofenradmais47!");
+});
+
+test("Kopplungs-PIN: Wortliste und Zufall", () => {
+  assert.equal(PIN_WORDS.length, 1024);
+  assert.equal(new Set(PIN_WORDS).size, 1024, "keine doppelten Wörter");
+  for (const w of PIN_WORDS) assert.match(w, /^[a-z]{3,5}$/, w);
+  assert.ok(!PIN_SPECIALS.includes("-") && !/\s/.test(PIN_SPECIALS), "Sonderzeichen überlebt die Normalisierung");
+  const words = new Set<string>();
+  const specials = new Set<string>();
+  for (let i = 0; i < 300; i++) {
+    const pin = generatePairingPin();
+    for (const w of pin.match(/[A-Z]+|[a-z]+/g)!) {
+      assert.ok(PIN_WORDS.includes(w.toLowerCase()), w);
+      words.add(w.toLowerCase());
+    }
+    specials.add(pin.slice(-1));
+  }
+  assert.ok(words.size > 600, "Wörter sind breit gestreut");
+  assert.equal(specials.size, PIN_SPECIALS.length);
 });
 
 test("Verbindungscode (ODS2) älterer Versionen mit 6-stelliger PIN wird weiterhin angenommen", async () => {

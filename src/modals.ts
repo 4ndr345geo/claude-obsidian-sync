@@ -1,7 +1,6 @@
 import { App, FuzzySuggestModal, Modal, Setting, TFile } from "obsidian";
 import qrcode from "qrcode-generator";
 import type { BackupEntry } from "./backup";
-import { formatPairingPin } from "./auth";
 import type { Credentials } from "./drive";
 import type { FailureEntry } from "./isolation";
 import { formatDateTime } from "./log";
@@ -41,7 +40,7 @@ export class QrModal extends Modal {
 
 		const pinBox = contentEl.createDiv({ cls: "gdrive-pin-box" });
 		pinBox.createDiv({ cls: "gdrive-pin-label", text: "Einmal-PIN (nicht im QR-Code enthalten)" });
-		pinBox.createDiv({ cls: "gdrive-pin-value", text: formatPairingPin(this.pin) });
+		pinBox.createDiv({ cls: "gdrive-pin-value", text: this.pin });
 
 		const ol = contentEl.createEl("ol");
 		ol.createEl("li", { text: "Auf dem Tablet/Handy Obsidian mit dem richtigen Vault öffnen – das Plugin muss dort installiert und aktiviert sein." });
@@ -69,7 +68,7 @@ export class PairingPinModal extends Modal {
 		});
 		const pinBox = contentEl.createDiv({ cls: "gdrive-pin-box" });
 		pinBox.createDiv({ cls: "gdrive-pin-label", text: "Einmal-PIN zum Entschlüsseln auf dem Zweitgerät" });
-		pinBox.createDiv({ cls: "gdrive-pin-value", text: formatPairingPin(this.pin) });
+		pinBox.createDiv({ cls: "gdrive-pin-value", text: this.pin });
 		contentEl.createEl("p", {
 			cls: "setting-item-description",
 			text: "Die PIN wird nicht mitkopiert. Gib sie auf dem Zielgerät ein, nachdem du dort den Code eingefügt hast.",
@@ -93,7 +92,7 @@ export class PinPromptModal extends Modal {
 		const { contentEl } = this;
 		this.titleEl.setText("Kopplungs-PIN eingeben");
 		contentEl.createEl("p", {
-			text: "Dieser Verbindungscode ist verschlüsselt. Gib die Einmal-PIN ein, die auf dem anderen Gerät angezeigt wird (8 Zeichen wie „ABCD-EFGH“, bei älteren Versionen 6 Ziffern). Groß-/Kleinschreibung ist egal.",
+			text: "Dieser Verbindungscode ist verschlüsselt. Gib die Einmal-PIN ein, die auf dem anderen Gerät angezeigt wird (vier Wörter, zwei Ziffern und ein Sonderzeichen wie „HUTofenRADmais47!“, bei älteren Versionen 6 Ziffern). Groß-/Kleinschreibung und Leerzeichen sind egal.",
 		});
 
 		let pinValue = "";
@@ -126,10 +125,11 @@ export class PinPromptModal extends Modal {
 		new Setting(contentEl)
 			.setName("Einmal-PIN")
 			.addText((t) => {
-				t.setPlaceholder("ABCD-EFGH").onChange((v) => {
+				t.setPlaceholder("HUTofenRADmais47!").onChange((v) => {
 					pinValue = v;
 				});
-				t.inputEl.setAttribute("autocapitalize", "characters");
+				t.inputEl.setAttribute("autocapitalize", "off");
+				t.inputEl.setAttribute("autocorrect", "off");
 				t.inputEl.setAttribute("spellcheck", "false");
 				t.inputEl.setAttribute("autocomplete", "one-time-code");
 				t.inputEl.addEventListener("keydown", (ev) => {

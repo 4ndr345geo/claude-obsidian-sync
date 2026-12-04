@@ -247,11 +247,12 @@
 
 .gdrive-pin-value {
   font-family: var(--font-monospace);
-  font-size: 1.75rem;
+  font-size: 1.5rem;
   font-weight: 700;
-  letter-spacing: 0.22em;
+  letter-spacing: 0.08em;
   color: var(--text-accent);
   user-select: all;
+  overflow-wrap: anywhere;
 }
 
 .gdrive-pin-error {
