@@ -106,7 +106,7 @@ und nie ohne PIN-Eingabe und Rückfrage mit Anzeige des Google-Kontos. Bestätig
 selbst erzeugt hast.
 
 Codes älterer Versionen (`ODS2:` mit 6-stelliger PIN) werden weiterhin angenommen. Neue `ODS3:`-Codes
-kann nur ein Gerät einlesen, auf dem mindestens die Plugin-Version mit dieser Änderung läuft, also zuerst überall das Plugin aktualisieren.
+kann nur ein Gerät mit Version 1.10.0 oder neuer einlesen, also zuerst überall das Plugin aktualisieren.
 
 **Schutz vor manipulierten Dateien in Google Drive.** Dateinamen aus Drive werden geprüft, bevor
 etwas geschrieben wird. Ignoriert werden Pfade, die aus dem Vault herausführen (`../`), versteckte
