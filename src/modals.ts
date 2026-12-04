@@ -92,7 +92,7 @@ export class PinPromptModal extends Modal {
 		const { contentEl } = this;
 		this.titleEl.setText("Kopplungs-PIN eingeben");
 		contentEl.createEl("p", {
-			text: "Dieser Verbindungscode ist verschlüsselt. Gib die Einmal-PIN ein, die auf dem anderen Gerät angezeigt wird (vier Wörter, zwei Ziffern und ein Sonderzeichen wie „HUTofenRADmais47!“, bei älteren Versionen 6 Ziffern). Groß-/Kleinschreibung und Leerzeichen sind egal.",
+			text: "Dieser Verbindungscode ist verschlüsselt. Gib die Einmal-PIN ein, die auf dem anderen Gerät angezeigt wird (drei Wörter, drei Ziffern und ein Sonderzeichen wie „HUTofenRAD472!“, bei älteren Versionen 6 Ziffern). Groß-/Kleinschreibung und Leerzeichen sind egal.",
 		});
 
 		let pinValue = "";
@@ -125,7 +125,7 @@ export class PinPromptModal extends Modal {
 		new Setting(contentEl)
 			.setName("Einmal-PIN")
 			.addText((t) => {
-				t.setPlaceholder("HUTofenRADmais47!").onChange((v) => {
+				t.setPlaceholder("HUTofenRAD472!").onChange((v) => {
 					pinValue = v;
 				});
 				t.inputEl.setAttribute("autocapitalize", "off");

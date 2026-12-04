@@ -121,7 +121,7 @@ export class DriveSyncSettingTab extends PluginSettingTab {
 				.setName("Weiteres Gerät verbinden")
 				.setDesc(
 					"QR-Code mit der Kamera von iPad/iPhone/Android scannen – oder den verschlüsselten Code kopieren. " +
-						"Geschützt durch eine Einmal-PIN aus vier zufälligen Wörtern, zwei Ziffern und einem Sonderzeichen."
+						"Geschützt durch eine Einmal-PIN aus drei zufälligen Wörtern, drei Ziffern und einem Sonderzeichen (höchstens 16 Zeichen)."
 				)
 				.addButton((b) =>
 					b

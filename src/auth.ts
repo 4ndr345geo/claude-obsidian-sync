@@ -128,7 +128,7 @@ const IV_BYTES = 12;
  * plugin versions can still be imported.
  *
  * - ODS2: 6-digit PIN, PBKDF2-SHA256 with 150,000 iterations
- * - ODS3: word PIN like "HUTofenRADmais47!" (see generatePairingPin, about 61.8 bits),
+ * - ODS3: word PIN like "HUTofenRAD472!" (see generatePairingPin, about 42.9 bits),
  *         PBKDF2-SHA256 with 600,000 iterations
  */
 interface EncryptedFormat {
@@ -157,15 +157,19 @@ function encryptedFormatOf(code: string): EncryptedFormat | undefined {
 }
 
 /** Number of random words in a pairing PIN. */
-export const PIN_WORD_COUNT = 4;
+export const PIN_WORD_COUNT = 3;
+/** The words of one PIN have at most this many letters together, so a PIN has at most 16 characters. */
+export const PIN_MAX_WORD_LETTERS = 12;
+/** Number of random digits after the words. */
+export const PIN_DIGITS = 3;
 /** Special characters at the end of a PIN: on the first symbol page of phone keyboards. */
 export const PIN_SPECIALS = "!?&@";
 
 /**
- * The case pattern of a PIN (word 1 and 3 in capitals, 2 and 4 in small
+ * The case pattern of a PIN (words 1 and 3 in capitals, word 2 in small
  * letters) only shows where words begin; it is fixed and therefore adds no
  * security. Typed PINs are compared in small letters without spaces and
- * dashes, so "hut ofen rad mais 47!" works just like "HUTofenRADmais47!".
+ * dashes, so "hut ofen rad 472!" works just like "HUTofenRAD472!".
  */
 export function normalizePairingPin(pin: string): string {
 	return pin.toLowerCase().replace(/[\s-]+/g, "");
@@ -206,19 +210,20 @@ function randomBelow(n: number): number {
 }
 
 /**
- * Generates a pairing PIN like "HUTofenRADmais47!": 4 random words from
- * PIN_WORDS (10,000 words = 13.3 bits each), 2 random digits (6.6 bits) and
- * one of PIN_SPECIALS (2 bits) – about 61.8 bits, all from WebCrypto's CSPRNG.
+ * Generates a pairing PIN like "HUTofenRAD472!" with at most 16 characters:
+ * 3 random words from PIN_WORDS with at most 12 letters together (about 2.1
+ * billion combinations, all equally likely), 3 random digits and one of
+ * PIN_SPECIALS – about 42.9 bits, all from WebCrypto's CSPRNG.
  */
 export function generatePairingPin(): string {
-	let pin = "";
-	for (let i = 0; i < PIN_WORD_COUNT; i++) {
-		const word = PIN_WORDS[randomBelow(PIN_WORDS.length)];
-		pin += i % 2 === 0 ? word.toUpperCase() : word;
-	}
-	pin += String(randomBelow(100)).padStart(2, "0");
-	pin += PIN_SPECIALS[randomBelow(PIN_SPECIALS.length)];
-	return pin;
+	let words: string[];
+	do {
+		words = Array.from({ length: PIN_WORD_COUNT }, () => PIN_WORDS[randomBelow(PIN_WORDS.length)]);
+		// Rejecting too long combinations keeps every allowed combination equally likely.
+	} while (words.join("").length > PIN_MAX_WORD_LETTERS);
+	const text = words.map((w, i) => (i % 2 === 0 ? w.toUpperCase() : w)).join("");
+	const digits = String(randomBelow(10 ** PIN_DIGITS)).padStart(PIN_DIGITS, "0");
+	return text + digits + PIN_SPECIALS[randomBelow(PIN_SPECIALS.length)];
 }
 
 async function deriveAesKey(
@@ -257,7 +262,7 @@ export async function exportEncryptedConnection(
 	pin?: string
 ): Promise<{ code: string; pin: string }> {
 	const format = FORMAT_V3;
-	// The PIN is shown as generated ("HUTofenRADmais47!"); the key uses its normalised form.
+	// The PIN is shown as generated ("HUTofenRAD472!"); the key uses its normalised form.
 	const displayPin = (pin ?? generatePairingPin()).trim();
 	const resolvedPin = format.normalizePin(displayPin);
 	if (resolvedPin.length < 4) {

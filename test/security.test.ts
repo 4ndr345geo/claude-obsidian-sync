@@ -105,10 +105,10 @@ test("Verbindungscode: nur gültige Codes werden angenommen", () => {
 
 test("Verschlüsselter Verbindungscode (ODS3): AES-GCM Roundtrip und Einmal-PIN", async () => {
   const pin = generatePairingPin();
-  assert.match(pin, /^[A-Z]{3,9}[a-z]{3,9}[A-Z]{3,9}[a-z]{3,9}\d{2}[!?&@]$/);
+  assert.match(pin, /^[A-Z]{3,5}[a-z]{3,5}[A-Z]{3,5}\d{3}[!?&@]$/);
   const c = { clientId: "client-id.apps.googleusercontent.com", clientSecret: "sec-123", refreshToken: "1//ref-tok" };
   const exported = await exportEncryptedConnection(c);
-  assert.match(exported.pin, /^[A-Z]{3,9}[a-z]{3,9}[A-Z]{3,9}[a-z]{3,9}\d{2}[!?&@]$/);
+  assert.match(exported.pin, /^[A-Z]{3,5}[a-z]{3,5}[A-Z]{3,5}\d{3}[!?&@]$/);
   assert.ok(exported.code.startsWith("ODS3:"));
   assert.ok(isEncryptedConnection(exported.code));
   assert.ok(!exported.code.includes(c.refreshToken));
@@ -134,16 +134,16 @@ test("Verschlüsselter Verbindungscode (ODS3): falscher PIN oder Manipulation wi
 test("Kopplungs-PIN: Groß-/Kleinschreibung, Leerzeichen und Bindestriche sind egal", async () => {
   const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
   const { code, pin } = await exportEncryptedConnection(c);
-  const m = pin.match(/^([A-Z]+)([a-z]+)([A-Z]+)([a-z]+)(\d\d.)$/)!;
-  const typed = `${m[1].toLowerCase()} ${m[2].toUpperCase()} - ${m[3]} ${m[4]} ${m[5]}`;
+  const m = pin.match(/^([A-Z]+)([a-z]+)([A-Z]+)(\d{3}.)$/)!;
+  const typed = `${m[1].toLowerCase()} ${m[2].toUpperCase()} - ${m[3]} ${m[4]}`;
   assert.deepEqual(await importEncryptedConnection(code, typed), c);
   assert.equal(normalizePairingPin(" HUT ofen-RAD mais 47! "), "hutofenradmais47!");
 });
 
 test("Kopplungs-PIN: Wortliste und Zufall", () => {
-  assert.equal(PIN_WORDS.length, 10000);
-  assert.equal(new Set(PIN_WORDS).size, 10000, "keine doppelten Wörter");
-  for (const w of PIN_WORDS) assert.match(w, /^[a-z]{3,9}$/, w);
+  assert.ok(PIN_WORDS.length > 2000);
+  assert.equal(new Set(PIN_WORDS).size, PIN_WORDS.length, "keine doppelten Wörter");
+  for (const w of PIN_WORDS) assert.match(w, /^[a-z]{3,5}$/, w);
   assert.ok(!PIN_SPECIALS.includes("-") && !/\s/.test(PIN_SPECIALS), "Sonderzeichen überlebt die Normalisierung");
   const words = new Set<string>();
   const specials = new Set<string>();
@@ -154,8 +154,9 @@ test("Kopplungs-PIN: Wortliste und Zufall", () => {
       words.add(w.toLowerCase());
     }
     specials.add(pin.slice(-1));
+    assert.ok(pin.length <= 16, pin);
   }
-  assert.ok(words.size > 1100, "Wörter sind breit gestreut");
+  assert.ok(words.size > 600, "Wörter sind breit gestreut");
   assert.equal(specials.size, PIN_SPECIALS.length);
 });
 

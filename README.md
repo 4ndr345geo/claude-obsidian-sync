@@ -90,10 +90,11 @@ das Refresh-Token (damit kann man dauerhaft auf den Sync-Ordner in Google Drive 
 
 **Verbindungscode und QR-Code sind per Einmal-PIN verschlüsselt (`ODS3:`).** Beim Erzeugen eines
 QR-Codes oder beim Kopieren des Verbindungscodes werden die Zugangsdaten lokal mit AES-256-GCM
-und einer zufälligen Einmal-PIN wie `HUTofenRADmais47!` verschlüsselt: vier Wörter aus einer Liste von
-10.000 deutschen und englischen Wörtern (ohne Umlaute und ß; die englischen stammen aus der
-[EFF-Wortliste](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases), CC BY 3.0 US),
-zwei Ziffern und eines der Zeichen `! ? & @`, also 10.000⁴ · 100 · 4 ≈ 4 · 10¹⁸ Möglichkeiten. Die Wörter stehen abwechselnd in GROSS- und kleinbuchstaben,
+und einer zufälligen Einmal-PIN wie `HUTofenRAD472!` verschlüsselt (höchstens 16 Zeichen): drei kurze
+Wörter aus einer Liste von 2.472 deutschen und englischen Wörtern mit 3 bis 5 Buchstaben (ohne Umlaute und ß;
+die englischen stammen aus der [EFF-Wortliste](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases),
+CC BY 3.0 US) mit zusammen höchstens 12 Buchstaben, drei Ziffern und eines der Zeichen `! ? & @`, also rund
+8,5 Billionen Möglichkeiten. Die Wörter stehen abwechselnd in GROSS- und kleinbuchstaben,
 damit man sie leichter auseinanderhält. Bei der Eingabe sind Groß-/Kleinschreibung und Leerzeichen egal. Der Schlüssel wird
 mit PBKDF2-SHA256 und 600.000 Runden abgeleitet, damit jeder Rateversuch absichtlich teuer ist.
 Die PIN wird nur auf dem Bildschirm angezeigt und ist weder im QR-Code noch in der Zwischenablage
@@ -260,7 +261,7 @@ und `main.js`, `manifest.json` und `styles.css` hineinkopieren. Danach Obsidian 
 **Auf Handy/Tablet, per QR-Code (empfohlen):** Auf dem Tablet/Handy Obsidian mit dem Vault öffnen
 (Plugin installiert und aktiviert). Am Computer auf **„QR-Code anzeigen“** klicken. Mit der
 **Kamera-App** des Tablets/Handys scannen und auf **„In Obsidian öffnen“** tippen. Danach die
-am Computer angezeigte **Einmal-PIN** (z. B. `HUTofenRADmais47!`) eingeben und das Google-Konto bestätigen.
+am Computer angezeigte **Einmal-PIN** (z. B. `HUTofenRAD472!`) eingeben und das Google-Konto bestätigen.
 
 **Alternativ per Code:** Am Computer auf **„Code kopieren“** klicken (kopiert den verschlüsselten
 `ODS3:`-Code und zeigt die Einmal-PIN an) und auf dem Gerät unter **„Verbindungscode einfügen“**
