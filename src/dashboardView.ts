@@ -1,6 +1,6 @@
-import { ItemView, WorkspaceLeaf, Notice, TFile } from "obsidian";
+import { ItemView, WorkspaceLeaf, Notice } from "obsidian";
 import type DriveSyncPlugin from "./main";
-import { hasConflictMarkers } from "./merge";
+import { deviceLogFiles, findConflictFiles } from "./vaultScan";
 
 export const VIEW_TYPE_GDRIVE_SYNC = "gdrive-sync-dashboard-view";
 
@@ -54,7 +54,6 @@ export class GDriveSyncDashboardView extends ItemView {
 
 		const isConnected = this.plugin.isConnected();
 		const s = this.plugin.settings;
-		const logFolder = (s.logFolder || "Sync-Protokoll").replace(/^\/+|\/+$/g, "") || "Sync-Protokoll";
 		const ownLog = this.plugin.ownLogPath();
 		const currentDevice = s.deviceName || "Dieses Gerät";
 
@@ -62,8 +61,8 @@ export class GDriveSyncDashboardView extends ItemView {
 		const headerEl = container.createDiv({ cls: "gdrive-dash-header" });
 		const titleRow = headerEl.createDiv({ cls: "gdrive-dash-title-row" });
 		
-		const titleEl = titleRow.createEl("h2", { cls: "gdrive-dash-title", text: "Google Drive Sync-Zentrale" });
-		const statusPill = titleRow.createSpan({
+		titleRow.createEl("h2", { cls: "gdrive-dash-title", text: "Google Drive Sync-Zentrale" });
+		titleRow.createSpan({
 			cls: `gdrive-dash-badge ${isConnected ? "is-connected" : "is-disconnected"}`,
 			text: isConnected ? "● Verbunden & Aktiv" : "○ Nicht verbunden",
 		});
@@ -72,6 +71,8 @@ export class GDriveSyncDashboardView extends ItemView {
 		metaRow.createSpan({ text: `Google Drive Ordner: ${s.folderName || "Nicht gesetzt"}` });
 		metaRow.createSpan({ text: "·" });
 		metaRow.createSpan({ text: `Dieses Gerät: ${currentDevice}` });
+		metaRow.createSpan({ text: "·" });
+		metaRow.createSpan({ cls: "gdrive-dash-account", text: `Google-Konto: ${this.plugin.accountLabel()}` });
 		metaRow.createSpan({ text: "·" });
 		metaRow.createSpan({ text: "Anmeldung: OAuth 2.0 (PKCE) · Transport: HTTPS" });
 
@@ -88,8 +89,8 @@ export class GDriveSyncDashboardView extends ItemView {
 			try {
 				await this.plugin.sync(true);
 				new Notice("Synchronisierung erfolgreich abgeschlossen ✓");
-			} catch (e: any) {
-				new Notice(`Sync-Fehler: ${e.message}`);
+			} catch (e) {
+				new Notice(`Sync-Fehler: ${(e as Error).message}`);
 			} finally {
 				syncBtn.removeClass("is-loading");
 				syncBtn.setText("⟳ Jetzt synchronisieren");
@@ -122,10 +123,7 @@ export class GDriveSyncDashboardView extends ItemView {
 		graphSection.createEl("h3", { cls: "gdrive-dash-section-title", text: "Netzwerk-Topologie & Geräte-Verbindungen" });
 
 		// Collect other known devices from log folder
-		const files = this.app.vault.getFiles();
-		const logFiles = files.filter(
-			(f) => f.path.startsWith(logFolder + "/") && !f.path.slice(logFolder.length + 1).includes("/") && f.extension === "md"
-		);
+		const logFiles = deviceLogFiles(this.app.vault, s.logFolder);
 
 		const remoteDevices: Array<{ name: string; mtime: number; path: string }> = [];
 		for (const f of logFiles) {
@@ -216,13 +214,8 @@ export class GDriveSyncDashboardView extends ItemView {
 
 		// 5. Conflict Monitor Section
 		const conflictSection = container.createDiv({ cls: "gdrive-dash-conflicts-section" });
-		const conflictFiles: TFile[] = [];
-		for (const f of files.filter((f) => f.extension === "md")) {
-			if (this.closed || seq !== this.renderSeq) return;
-			const content = await this.app.vault.cachedRead(f);
-			if (hasConflictMarkers(content)) conflictFiles.push(f);
-		}
-		if (this.closed || seq !== this.renderSeq) return;
+		const conflictFiles = await findConflictFiles(this.app.vault, () => this.closed || seq !== this.renderSeq);
+		if (!conflictFiles) return;
 
 		conflictSection.createEl("h3", { cls: "gdrive-dash-section-title", text: "Sync-Konflikt-Wächter" });
 		if (conflictFiles.length > 0) {
