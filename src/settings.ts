@@ -35,6 +35,10 @@ export interface Settings {
 	grantedScope: string;
 	/** E-mail address of the connected Google account, shown in the UI ("" = not known yet). */
 	accountEmail: string;
+	/** Wrong pairing PINs in a row on this device (see pinThrottle.ts). */
+	pairingFailures: number;
+	/** No pairing PIN is accepted before this time (ms since epoch, 0 = none). */
+	pairingLockedUntil: number;
 }
 
 export interface PluginData {
@@ -103,6 +107,8 @@ export function defaultSettings(vaultName: string, deviceName: string, isMobile:
 		driveScope: "drive",
 		grantedScope: "",
 		accountEmail: "",
+		pairingFailures: 0,
+		pairingLockedUntil: 0,
 		config: { enabled: false, settings: true, appearance: true, plugins: true },
 	};
 }
@@ -124,6 +130,8 @@ export function normalizeSettings(stored: unknown, defaults: Settings, configDir
 	if (!(settings.maxFileMB >= 10 && settings.maxFileMB <= 10000)) settings.maxFileMB = defaults.maxFileMB;
 	settings.folderName = cleanFolderName(settings.folderName) || defaults.folderName;
 	settings.accountEmail = cleanText(settings.accountEmail, 320);
+	if (!(Number.isInteger(settings.pairingFailures) && settings.pairingFailures >= 0)) settings.pairingFailures = 0;
+	if (!Number.isFinite(settings.pairingLockedUntil)) settings.pairingLockedUntil = 0;
 	if (!(settings.backupMaxMB >= 20 && settings.backupMaxMB <= 5000)) settings.backupMaxMB = 300;
 	if (!(settings.autoSyncMinutes >= 0 && settings.autoSyncMinutes <= 30)) settings.autoSyncMinutes = 2;
 	if (!isSafeSyncPath(trimSlashes(settings.logFolder), configDir)) settings.logFolder = defaults.logFolder;

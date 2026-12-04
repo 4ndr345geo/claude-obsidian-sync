@@ -15,6 +15,7 @@ import {
 	PinPromptModal,
 	QrModal,
 } from "./modals";
+import { checkPinAttempt, formatWait, recordPinFailure } from "./pinThrottle";
 import { SecretStore } from "./secrets";
 import {
 	defaultDeviceName,
@@ -501,7 +502,7 @@ export default class DriveSyncPlugin extends Plugin {
 		if (isEncryptedConnection(trimmed)) {
 			new PinPromptModal(
 				this.app,
-				async (pin) => importEncryptedConnection(trimmed, pin),
+				(pin) => this.decryptWithThrottle(trimmed, pin),
 				(creds) => this.verifyAndConfirmCredentials(creds, onDone)
 			).open();
 			return;
@@ -514,6 +515,32 @@ export default class DriveSyncPlugin extends Plugin {
 			return;
 		}
 		await this.verifyAndConfirmCredentials(creds, onDone);
+	}
+
+	/**
+	 * Decrypts an ODS2 code. Wrong PINs make the wait before the next attempt
+	 * grow step by step (see pinThrottle.ts); a correct PIN resets it.
+	 */
+	private async decryptWithThrottle(code: string, pin: string): Promise<Credentials> {
+		const s = this.settings;
+		checkPinAttempt({ failures: s.pairingFailures, lockedUntil: s.pairingLockedUntil }, Date.now());
+		let creds: Credentials;
+		try {
+			creds = await importEncryptedConnection(code, pin);
+		} catch (e) {
+			const next = recordPinFailure({ failures: s.pairingFailures, lockedUntil: s.pairingLockedUntil }, Date.now());
+			s.pairingFailures = next.failures;
+			s.pairingLockedUntil = next.lockedUntil;
+			await this.saveAll();
+			const wait = next.lockedUntil - Date.now();
+			throw new Error((e as Error).message + (wait > 0 ? ` Nächster Versuch in ${formatWait(wait)} möglich.` : ""));
+		}
+		if (s.pairingFailures || s.pairingLockedUntil) {
+			s.pairingFailures = 0;
+			s.pairingLockedUntil = 0;
+			await this.saveAll();
+		}
+		return creds;
 	}
 
 	private async verifyAndConfirmCredentials(creds: Credentials, onDone?: () => void): Promise<void> {
