@@ -119,11 +119,57 @@ export async function authorizeDesktop(
 }
 
 const CODE_PREFIX_V1 = "ODS1:";
-const CODE_PREFIX_V2 = "ODS2:";
-const PBKDF2_ITERATIONS = 150_000;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
-const AAD_V2 = new TextEncoder().encode("ODS2");
+
+/**
+ * Encrypted code formats. New codes are always ODS3; ODS2 codes from older
+ * plugin versions can still be imported.
+ *
+ * - ODS2: 6-digit PIN, PBKDF2-SHA256 with 150,000 iterations
+ * - ODS3: 8-character PIN from PIN_ALPHABET (40 bits), PBKDF2-SHA256 with 600,000 iterations
+ */
+interface EncryptedFormat {
+	prefix: string;
+	iterations: number;
+	aad: Uint8Array;
+	/** Brings the typed PIN into the form that was used for encryption. */
+	normalizePin(pin: string): string;
+}
+const FORMAT_V2: EncryptedFormat = {
+	prefix: "ODS2:",
+	iterations: 150_000,
+	aad: new TextEncoder().encode("ODS2"),
+	normalizePin: (pin) => pin.trim(),
+};
+const FORMAT_V3: EncryptedFormat = {
+	prefix: "ODS3:",
+	iterations: 600_000,
+	aad: new TextEncoder().encode("ODS3"),
+	normalizePin: (pin) => normalizePairingPin(pin),
+};
+const ENCRYPTED_FORMATS = [FORMAT_V3, FORMAT_V2];
+
+function encryptedFormatOf(code: string): EncryptedFormat | undefined {
+	return ENCRYPTED_FORMATS.find((f) => code.startsWith(f.prefix));
+}
+
+/**
+ * Characters of a pairing PIN: digits and capital letters without the easily
+ * confused 0/O and 1/I. 32 characters, so each one carries exactly 5 bits.
+ */
+export const PIN_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+export const PIN_LENGTH = 8;
+
+/** Uppercase, without spaces and dashes, so "abcd efgh" and "ABCD-EFGH" are the same PIN. */
+export function normalizePairingPin(pin: string): string {
+	return pin.toUpperCase().replace(/[\s-]+/g, "");
+}
+
+/** "ABCD-EFGH" for display; other lengths stay as they are. */
+export function formatPairingPin(pin: string): string {
+	return pin.length === PIN_LENGTH ? `${pin.slice(0, 4)}-${pin.slice(4)}` : pin;
+}
 
 function decodeBase64Url(input: string): Uint8Array {
 	if (!/^[A-Za-z0-9_-]+$/.test(input)) {
@@ -149,19 +195,18 @@ function validateCredentialsTuple(parsed: unknown): Credentials {
 	return { clientId, clientSecret, refreshToken };
 }
 
-/** Generates a uniformly distributed 6-digit numeric pairing PIN via WebCrypto CSPRNG. */
+/** Generates a uniformly distributed 8-character pairing PIN (40 bits) via WebCrypto CSPRNG. */
 export function generatePairingPin(): string {
-	const buf = new Uint32Array(1);
-	const limit = 4_294_000_000;
-	while (true) {
-		crypto.getRandomValues(buf);
-		if (buf[0] < limit) {
-			return String(buf[0] % 1_000_000).padStart(6, "0");
-		}
-	}
+	// 256 is a multiple of 32: masking the low 5 bits keeps every character equally likely.
+	return Array.from(crypto.getRandomValues(new Uint8Array(PIN_LENGTH)), (b) => PIN_ALPHABET[b & 31]).join("");
 }
 
-async function deriveAesKey(pin: string, salt: Uint8Array, usage: "encrypt" | "decrypt"): Promise<CryptoKey> {
+async function deriveAesKey(
+	pin: string,
+	salt: Uint8Array,
+	iterations: number,
+	usage: "encrypt" | "decrypt"
+): Promise<CryptoKey> {
 	const keyMaterial = await crypto.subtle.importKey(
 		"raw",
 		new TextEncoder().encode(pin),
@@ -170,7 +215,7 @@ async function deriveAesKey(pin: string, salt: Uint8Array, usage: "encrypt" | "d
 		["deriveKey"]
 	);
 	return crypto.subtle.deriveKey(
-		{ name: "PBKDF2", salt: salt as BufferSource, iterations: PBKDF2_ITERATIONS, hash: "SHA-256" },
+		{ name: "PBKDF2", salt: salt as BufferSource, iterations, hash: "SHA-256" },
 		keyMaterial,
 		{ name: "AES-GCM", length: 256 },
 		false,
@@ -178,9 +223,9 @@ async function deriveAesKey(pin: string, salt: Uint8Array, usage: "encrypt" | "d
 	);
 }
 
-/** Returns true if the string is an encrypted ODS2 pairing code requiring a PIN. */
+/** Returns true if the string is an encrypted (ODS2/ODS3) pairing code requiring a PIN. */
 export function isEncryptedConnection(code: string): boolean {
-	return code.trim().startsWith(CODE_PREFIX_V2);
+	return encryptedFormatOf(code.trim()) !== undefined;
 }
 
 /**
@@ -191,35 +236,37 @@ export async function exportEncryptedConnection(
 	c: Credentials,
 	pin?: string
 ): Promise<{ code: string; pin: string }> {
-	const resolvedPin = (pin ?? generatePairingPin()).trim();
+	const format = FORMAT_V3;
+	const resolvedPin = format.normalizePin(pin ?? generatePairingPin());
 	if (resolvedPin.length < 4) {
 		throw new Error("Kopplungs-PIN muss mindestens 4 Zeichen lang sein.");
 	}
 	const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
 	const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
-	const key = await deriveAesKey(resolvedPin, salt, "encrypt");
+	const key = await deriveAesKey(resolvedPin, salt, format.iterations, "encrypt");
 	const plaintext = new TextEncoder().encode(JSON.stringify([c.clientId, c.clientSecret, c.refreshToken]));
 	const cipherBuf = await crypto.subtle.encrypt(
-		{ name: "AES-GCM", iv, additionalData: AAD_V2 },
+		{ name: "AES-GCM", iv, additionalData: format.aad as BufferSource },
 		key,
 		plaintext
 	);
 	const cipherBytes = new Uint8Array(cipherBuf);
-	const code = `${CODE_PREFIX_V2}${base64url(salt)}.${base64url(iv)}.${base64url(cipherBytes)}`;
+	const code = `${format.prefix}${base64url(salt)}.${base64url(iv)}.${base64url(cipherBytes)}`;
 	return { code, pin: resolvedPin };
 }
 
-/** Decrypts and validates an ODS2 pairing code using the provided PIN. */
+/** Decrypts and validates an ODS2/ODS3 pairing code using the provided PIN. */
 export async function importEncryptedConnection(code: string, pin: string): Promise<Credentials> {
 	const trimmed = code.trim();
-	const trimmedPin = pin.trim();
-	if (!trimmed.startsWith(CODE_PREFIX_V2) || trimmed.length > 4000) {
+	const format = encryptedFormatOf(trimmed);
+	if (!format || trimmed.length > 4000) {
 		throw new Error("Ungültiger Verbindungscode.");
 	}
+	const trimmedPin = format.normalizePin(pin);
 	if (!trimmedPin) {
 		throw new Error("Bitte Kopplungs-PIN eingeben.");
 	}
-	const parts = trimmed.slice(CODE_PREFIX_V2.length).split(".");
+	const parts = trimmed.slice(format.prefix.length).split(".");
 	if (parts.length !== 3) {
 		throw new Error("Ungültiger Verbindungscode.");
 	}
@@ -238,9 +285,9 @@ export async function importEncryptedConnection(code: string, pin: string): Prom
 	}
 	let plainBuf: ArrayBuffer;
 	try {
-		const key = await deriveAesKey(trimmedPin, salt, "decrypt");
+		const key = await deriveAesKey(trimmedPin, salt, format.iterations, "decrypt");
 		plainBuf = await crypto.subtle.decrypt(
-			{ name: "AES-GCM", iv: iv as BufferSource, additionalData: AAD_V2 },
+			{ name: "AES-GCM", iv: iv as BufferSource, additionalData: format.aad as BufferSource },
 			key,
 			cipherBytes as BufferSource
 		);
@@ -263,8 +310,8 @@ export function exportConnection(c: Credentials): string {
 
 export function importConnection(code: string): Credentials {
 	const trimmed = code.trim();
-	if (trimmed.startsWith(CODE_PREFIX_V2)) {
-		throw new Error("Für diesen verschlüsselten Verbindungscode (ODS2) ist ein Kopplungs-PIN erforderlich.");
+	if (isEncryptedConnection(trimmed)) {
+		throw new Error("Für diesen verschlüsselten Verbindungscode ist ein Kopplungs-PIN erforderlich.");
 	}
 	if (!trimmed.startsWith(CODE_PREFIX_V1)) throw new Error("Ungültiger Verbindungscode.");
 	if (trimmed.length > 4000) throw new Error("Ungültiger Verbindungscode.");

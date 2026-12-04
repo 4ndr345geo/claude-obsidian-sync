@@ -489,7 +489,7 @@ export default class DriveSyncPlugin extends Plugin {
 
 	/**
 	 * Takes over a connection code (pasted, or from a scanned QR code / tapped link).
-	 * Encrypted ODS2 codes require the separate one-time PIN before decrypting.
+	 * Encrypted ODS2/ODS3 codes require the separate one-time PIN before decrypting.
 	 * Always shows which Google account it belongs to and asks for confirmation,
 	 * so a foreign link can never silently connect this vault to someone else's Drive.
 	 */
@@ -518,7 +518,7 @@ export default class DriveSyncPlugin extends Plugin {
 	}
 
 	/**
-	 * Decrypts an ODS2 code. Wrong PINs make the wait before the next attempt
+	 * Decrypts an ODS2/ODS3 code. Wrong PINs make the wait before the next attempt
 	 * grow step by step (see pinThrottle.ts); a correct PIN resets it.
 	 */
 	private async decryptWithThrottle(code: string, pin: string): Promise<Credentials> {
@@ -691,7 +691,7 @@ export default class DriveSyncPlugin extends Plugin {
 	}
 
 	/**
-	 * Opens pairing QR modal with AES-256-GCM encrypted ODS2 payload + one-time PIN
+	 * Opens pairing QR modal with AES-256-GCM encrypted ODS3 payload + one-time PIN
 	 */
 	async showQrModal(): Promise<void> {
 		try {

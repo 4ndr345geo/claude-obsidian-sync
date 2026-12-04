@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import {
   exportConnection,
   exportEncryptedConnection,
+  formatPairingPin,
   generatePairingPin,
+  normalizePairingPin,
+  PIN_ALPHABET,
   importConnection,
   importEncryptedConnection,
   isEncryptedConnection,
@@ -100,12 +103,13 @@ test("Verbindungscode: nur gültige Codes werden angenommen", () => {
   }
 });
 
-test("Verschlüsselter Verbindungscode (ODS2): AES-GCM Roundtrip und Einmal-PIN", async () => {
+test("Verschlüsselter Verbindungscode (ODS3): AES-GCM Roundtrip und Einmal-PIN", async () => {
   const pin = generatePairingPin();
-  assert.match(pin, /^\d{6}$/);
+  assert.match(pin, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
   const c = { clientId: "client-id.apps.googleusercontent.com", clientSecret: "sec-123", refreshToken: "1//ref-tok" };
   const exported = await exportEncryptedConnection(c);
-  assert.match(exported.pin, /^\d{6}$/);
+  assert.match(exported.pin, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/);
+  assert.ok(exported.code.startsWith("ODS3:"));
   assert.ok(isEncryptedConnection(exported.code));
   assert.ok(!exported.code.includes(c.refreshToken));
   assert.ok(!exported.code.includes(c.clientSecret));
@@ -114,7 +118,7 @@ test("Verschlüsselter Verbindungscode (ODS2): AES-GCM Roundtrip und Einmal-PIN"
   assert.throws(() => importConnection(exported.code), /Kopplungs-PIN erforderlich/);
 });
 
-test("Verschlüsselter Verbindungscode (ODS2): falscher PIN oder Manipulation wird abgewiesen", async () => {
+test("Verschlüsselter Verbindungscode (ODS3): falscher PIN oder Manipulation wird abgewiesen", async () => {
   const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
   const { code, pin } = await exportEncryptedConnection(c, "654321");
   assert.equal(pin, "654321");
@@ -124,9 +128,40 @@ test("Verschlüsselter Verbindungscode (ODS2): falscher PIN oder Manipulation wi
   parts[2] = parts[2].slice(0, -2) + (parts[2].endsWith("AA") ? "BB" : "AA");
   await assert.rejects(importEncryptedConnection(parts.join("."), "654321"), /Falscher Kopplungs-PIN/);
   await assert.rejects(importEncryptedConnection("ODS2:invalid", "654321"), /Ungültiger Verbindungscode/);
+  await assert.rejects(importEncryptedConnection("ODS3:invalid", "654321"), /Ungültiger Verbindungscode/);
 });
 
-test("Verschlüsselter Verbindungscode (ODS2): zwei Exporte erzeugen unterschiedliche Salze/IVs", async () => {
+test("Kopplungs-PIN: Klein-/Großschreibung, Leerzeichen und Bindestrich sind egal", async () => {
+  const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
+  const { code, pin } = await exportEncryptedConnection(c);
+  const typed = formatPairingPin(pin).toLowerCase().replace("-", " - ");
+  assert.deepEqual(await importEncryptedConnection(code, typed), c);
+  assert.equal(normalizePairingPin(" ab cd-EF gh "), "ABCDEFGH");
+  assert.equal(PIN_ALPHABET.length, 32);
+  for (const ch of "01OI") assert.ok(!PIN_ALPHABET.includes(ch), ch);
+  const seen = new Set<string>();
+  for (let i = 0; i < 200; i++) for (const ch of generatePairingPin()) seen.add(ch);
+  assert.equal(seen.size, 32, "alle Zeichen kommen vor");
+});
+
+test("Verbindungscode (ODS2) älterer Versionen mit 6-stelliger PIN wird weiterhin angenommen", async () => {
+  // So hat Version 1.9.5 Codes erzeugt: PBKDF2-SHA256 mit 150.000 Runden, AAD "ODS2".
+  const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
+  const b64u = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const material = await crypto.subtle.importKey("raw", new TextEncoder().encode("123456"), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: 150_000, hash: "SHA-256" }, material,
+    { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
+  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode("ODS2") },
+    key, new TextEncoder().encode(JSON.stringify([c.clientId, c.clientSecret, c.refreshToken]))));
+  const code = `ODS2:${b64u(salt)}.${b64u(iv)}.${b64u(cipher)}`;
+  assert.ok(isEncryptedConnection(code));
+  assert.deepEqual(await importEncryptedConnection(code, " 123456 "), c);
+  await assert.rejects(importEncryptedConnection(code, "654321"), /Falscher Kopplungs-PIN/);
+});
+
+test("Verschlüsselter Verbindungscode (ODS3): zwei Exporte erzeugen unterschiedliche Salze/IVs", async () => {
   const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
   const a = await exportEncryptedConnection(c, "112233");
   const b = await exportEncryptedConnection(c, "112233");

@@ -120,8 +120,8 @@ export class DriveSyncSettingTab extends PluginSettingTab {
 			new Setting(containerEl)
 				.setName("Weiteres Gerät verbinden")
 				.setDesc(
-					"QR-Code mit der Kamera von iPad/iPhone/Android scannen – oder den verschlüsselten Code (ODS2) kopieren. " +
-						"Geschützt durch eine 6-stellige Einmal-PIN."
+					"QR-Code mit der Kamera von iPad/iPhone/Android scannen – oder den verschlüsselten Code kopieren. " +
+						"Geschützt durch eine 8-stellige Einmal-PIN aus Buchstaben und Ziffern."
 				)
 				.addButton((b) =>
 					b
@@ -150,9 +150,9 @@ export class DriveSyncSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("Verbindungscode einfügen")
 			.setDesc(
-				"Für Handy/Tablet (unterstützt verschlüsselte ODS2:-Codes mit PIN sowie ältere ODS1:-Codes). Einfacher: am Computer „QR-Code anzeigen“ wählen."
+				"Für Handy/Tablet (unterstützt verschlüsselte ODS3:- und ODS2:-Codes mit PIN sowie ältere ODS1:-Codes). Einfacher: am Computer „QR-Code anzeigen“ wählen."
 			)
-			.addText((t) => t.setPlaceholder("ODS2:…").onChange((v) => (code = v)))
+			.addText((t) => t.setPlaceholder("ODS3:…").onChange((v) => (code = v)))
 			.addButton((b) =>
 				b.setButtonText("Übernehmen").onClick(() => p.connectWithCode(code, () => this.display()))
 			);
