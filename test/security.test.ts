@@ -9,6 +9,7 @@ import {
   importConnection,
   importEncryptedConnection,
   isEncryptedConnection,
+  WrongPinError,
 } from "../src/auth";
 import { makeConfigFilter } from "../src/config";
 import { PIN_WORDS } from "../src/pinWords";
@@ -129,6 +130,16 @@ test("Verschlüsselter Verbindungscode (ODS3): falscher PIN oder Manipulation wi
   await assert.rejects(importEncryptedConnection(parts.join("."), "654321"), /Falscher Kopplungs-PIN/);
   await assert.rejects(importEncryptedConnection("ODS2:invalid", "654321"), /Ungültiger Verbindungscode/);
   await assert.rejects(importEncryptedConnection("ODS3:invalid", "654321"), /Ungültiger Verbindungscode/);
+});
+
+test("Kopplungs-PIN: nur eine falsche PIN ist ein WrongPinError, ein kaputter Code nicht", async () => {
+  const c = { clientId: "id", clientSecret: "sec", refreshToken: "tok" };
+  const { code, pin } = await exportEncryptedConnection(c);
+  await assert.rejects(importEncryptedConnection(code, pin + "x"), (e) => e instanceof WrongPinError);
+  // Abgeschnitten, falsches Präfix, kaputte Kodierung, fehlende PIN: kein Rateversuch.
+  for (const [bad, p] of [[code.slice(0, 30), pin], ["ODS3:a.b", pin], [code.replace(/\./, ".#"), pin], ["XYZ:" + code, pin], [code, ""]]) {
+    await assert.rejects(importEncryptedConnection(bad, p), (e: unknown) => e instanceof Error && !(e instanceof WrongPinError), bad.slice(0, 20));
+  }
 });
 
 test("Kopplungs-PIN: Groß-/Kleinschreibung, Leerzeichen und Bindestriche sind egal", async () => {

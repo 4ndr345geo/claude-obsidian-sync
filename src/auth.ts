@@ -248,6 +248,19 @@ async function deriveAesKey(
 	);
 }
 
+/**
+ * The code is well-formed, but decrypting it with the given PIN failed. AES-GCM
+ * cannot tell a wrong PIN from a damaged ciphertext, so both end up here; every
+ * other problem with the code (wrong prefix, bad encoding, wrong lengths) is a
+ * plain Error and does not count as a wrong PIN.
+ */
+export class WrongPinError extends Error {
+	constructor() {
+		super("Falscher Kopplungs-PIN oder beschädigter Verbindungscode.");
+		this.name = "WrongPinError";
+	}
+}
+
 /** Returns true if the string is an encrypted (ODS2/ODS3) pairing code requiring a PIN. */
 export function isEncryptedConnection(code: string): boolean {
 	return encryptedFormatOf(code.trim()) !== undefined;
@@ -319,7 +332,7 @@ export async function importEncryptedConnection(code: string, pin: string): Prom
 			cipherBytes as BufferSource
 		);
 	} catch {
-		throw new Error("Falscher Kopplungs-PIN oder beschädigter Verbindungscode.");
+		throw new WrongPinError();
 	}
 	let parsed: unknown;
 	try {

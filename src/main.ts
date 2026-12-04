@@ -1,5 +1,10 @@
 import { debounce, Notice, Platform, Plugin, requestUrl, TAbstractFile, TFile } from "obsidian";
-import { exportEncryptedConnection, importConnection, importEncryptedConnection, isEncryptedConnection } from "./auth";
+import {
+	exportEncryptedConnection,
+	importConnection,
+	importEncryptedConnection,
+	isEncryptedConnection,
+} from "./auth";
 import { GDriveSyncDashboardView, VIEW_TYPE_GDRIVE_SYNC } from "./dashboardView";
 import { Credentials, DriveClient, DriveError } from "./drive";
 import { addEntry, formatDateTime, formatEntry, logPath, makeLogMatcher, stripLogWikiLinks } from "./log";
@@ -15,7 +20,7 @@ import {
 	PinPromptModal,
 	QrModal,
 } from "./modals";
-import { checkPinAttempt, formatWait, recordPinFailure } from "./pinThrottle";
+import { decryptWithPinThrottle } from "./pinThrottle";
 import { SecretStore } from "./secrets";
 import {
 	defaultDeviceName,
@@ -523,24 +528,15 @@ export default class DriveSyncPlugin extends Plugin {
 	 */
 	private async decryptWithThrottle(code: string, pin: string): Promise<Credentials> {
 		const s = this.settings;
-		checkPinAttempt({ failures: s.pairingFailures, lockedUntil: s.pairingLockedUntil }, Date.now());
-		let creds: Credentials;
-		try {
-			creds = await importEncryptedConnection(code, pin);
-		} catch (e) {
-			const next = recordPinFailure({ failures: s.pairingFailures, lockedUntil: s.pairingLockedUntil }, Date.now());
-			s.pairingFailures = next.failures;
-			s.pairingLockedUntil = next.lockedUntil;
-			await this.saveAll();
-			const wait = next.lockedUntil - Date.now();
-			throw new Error((e as Error).message + (wait > 0 ? ` Nächster Versuch in ${formatWait(wait)} möglich.` : ""));
-		}
-		if (s.pairingFailures || s.pairingLockedUntil) {
-			s.pairingFailures = 0;
-			s.pairingLockedUntil = 0;
-			await this.saveAll();
-		}
-		return creds;
+		return decryptWithPinThrottle(
+			{ failures: s.pairingFailures, lockedUntil: s.pairingLockedUntil },
+			() => importEncryptedConnection(code, pin),
+			async (next) => {
+				s.pairingFailures = next.failures;
+				s.pairingLockedUntil = next.lockedUntil;
+				await this.saveAll();
+			}
+		);
 	}
 
 	private async verifyAndConfirmCredentials(creds: Credentials, onDone?: () => void): Promise<void> {

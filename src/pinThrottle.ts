@@ -1,3 +1,5 @@
+import { WrongPinError } from "./auth";
+
 /**
  * Growing wait time after wrong pairing PINs.
  *
@@ -34,9 +36,12 @@ export interface PinThrottleState {
 	lockedUntil: number;
 }
 
-/** Throws if a new attempt is not allowed yet. */
+/**
+ * Throws if a new attempt is not allowed yet. The wait never exceeds
+ * PIN_MAX_DELAY_MS, even if the device clock was set back after a lock.
+ */
 export function checkPinAttempt(state: PinThrottleState, now: number): void {
-	const wait = state.lockedUntil - now;
+	const wait = Math.min(state.lockedUntil - now, PIN_MAX_DELAY_MS);
 	if (wait > 0) {
 		throw new Error(`Zu viele falsche PINs. Nächster Versuch in ${formatWait(wait)} möglich.`);
 	}
@@ -47,4 +52,30 @@ export function recordPinFailure(state: PinThrottleState, now: number): PinThrot
 	const failures = state.failures + 1;
 	const delay = pinDelayMs(failures);
 	return { failures, lockedUntil: delay ? now + delay : 0 };
+}
+
+/**
+ * Runs one PIN attempt with the throttle: refuses it while locked, counts only
+ * a WrongPinError (a malformed or cut-off code is not a guess), resets the
+ * counter after success, and reports every change through `save`.
+ */
+export async function decryptWithPinThrottle<T>(
+	state: PinThrottleState,
+	decrypt: () => Promise<T>,
+	save: (next: PinThrottleState) => Promise<void>,
+	now: () => number = Date.now
+): Promise<T> {
+	checkPinAttempt(state, now());
+	let result: T;
+	try {
+		result = await decrypt();
+	} catch (e) {
+		if (!(e instanceof WrongPinError)) throw e;
+		const next = recordPinFailure(state, now());
+		await save(next);
+		const wait = next.lockedUntil - now();
+		throw new Error(e.message + (wait > 0 ? ` Nächster Versuch in ${formatWait(wait)} möglich.` : ""));
+	}
+	if (state.failures || state.lockedUntil) await save({ failures: 0, lockedUntil: 0 });
+	return result;
 }
