@@ -91,8 +91,9 @@ das Refresh-Token (damit kann man dauerhaft auf den Sync-Ordner in Google Drive 
 **Verbindungscode und QR-Code sind per Einmal-PIN verschlüsselt (`ODS3:`).** Beim Erzeugen eines
 QR-Codes oder beim Kopieren des Verbindungscodes werden die Zugangsdaten lokal mit AES-256-GCM
 und einer zufälligen Einmal-PIN wie `HUTofenRADmais47!` verschlüsselt: vier Wörter aus einer Liste von
-1024 kurzen deutschen Wörtern (ohne Umlaute und ß), zwei Ziffern und eines der Zeichen `! ? & @`, also
-1024⁴ · 100 · 4 ≈ 440 Billionen Möglichkeiten. Die Wörter stehen abwechselnd in GROSS- und kleinbuchstaben,
+10.000 deutschen und englischen Wörtern (ohne Umlaute und ß; die englischen stammen aus der
+[EFF-Wortliste](https://www.eff.org/deeplinks/2016/07/new-wordlists-random-passphrases), CC BY 3.0 US),
+zwei Ziffern und eines der Zeichen `! ? & @`, also 10.000⁴ · 100 · 4 ≈ 4 · 10¹⁸ Möglichkeiten. Die Wörter stehen abwechselnd in GROSS- und kleinbuchstaben,
 damit man sie leichter auseinanderhält. Bei der Eingabe sind Groß-/Kleinschreibung und Leerzeichen egal. Der Schlüssel wird
 mit PBKDF2-SHA256 und 600.000 Runden abgeleitet, damit jeder Rateversuch absichtlich teuer ist.
 Die PIN wird nur auf dem Bildschirm angezeigt und ist weder im QR-Code noch in der Zwischenablage

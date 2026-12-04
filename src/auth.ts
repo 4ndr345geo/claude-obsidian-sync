@@ -128,7 +128,7 @@ const IV_BYTES = 12;
  * plugin versions can still be imported.
  *
  * - ODS2: 6-digit PIN, PBKDF2-SHA256 with 150,000 iterations
- * - ODS3: word PIN like "HUTofenRADmais47!" (see generatePairingPin, about 48.6 bits),
+ * - ODS3: word PIN like "HUTofenRADmais47!" (see generatePairingPin, about 61.8 bits),
  *         PBKDF2-SHA256 with 600,000 iterations
  */
 interface EncryptedFormat {
@@ -207,8 +207,8 @@ function randomBelow(n: number): number {
 
 /**
  * Generates a pairing PIN like "HUTofenRADmais47!": 4 random words from
- * PIN_WORDS (1024 = 10 bits each), 2 random digits (6.6 bits) and one of
- * PIN_SPECIALS (2 bits) – about 48.6 bits, all from WebCrypto's CSPRNG.
+ * PIN_WORDS (10,000 words = 13.3 bits each), 2 random digits (6.6 bits) and
+ * one of PIN_SPECIALS (2 bits) – about 61.8 bits, all from WebCrypto's CSPRNG.
  */
 export function generatePairingPin(): string {
 	let pin = "";

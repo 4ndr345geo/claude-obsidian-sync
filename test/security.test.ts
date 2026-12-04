@@ -105,10 +105,10 @@ test("Verbindungscode: nur gültige Codes werden angenommen", () => {
 
 test("Verschlüsselter Verbindungscode (ODS3): AES-GCM Roundtrip und Einmal-PIN", async () => {
   const pin = generatePairingPin();
-  assert.match(pin, /^[A-Z]{3,5}[a-z]{3,5}[A-Z]{3,5}[a-z]{3,5}\d{2}[!?&@]$/);
+  assert.match(pin, /^[A-Z]{3,9}[a-z]{3,9}[A-Z]{3,9}[a-z]{3,9}\d{2}[!?&@]$/);
   const c = { clientId: "client-id.apps.googleusercontent.com", clientSecret: "sec-123", refreshToken: "1//ref-tok" };
   const exported = await exportEncryptedConnection(c);
-  assert.match(exported.pin, /^[A-Z]{3,5}[a-z]{3,5}[A-Z]{3,5}[a-z]{3,5}\d{2}[!?&@]$/);
+  assert.match(exported.pin, /^[A-Z]{3,9}[a-z]{3,9}[A-Z]{3,9}[a-z]{3,9}\d{2}[!?&@]$/);
   assert.ok(exported.code.startsWith("ODS3:"));
   assert.ok(isEncryptedConnection(exported.code));
   assert.ok(!exported.code.includes(c.refreshToken));
@@ -141,9 +141,9 @@ test("Kopplungs-PIN: Groß-/Kleinschreibung, Leerzeichen und Bindestriche sind e
 });
 
 test("Kopplungs-PIN: Wortliste und Zufall", () => {
-  assert.equal(PIN_WORDS.length, 1024);
-  assert.equal(new Set(PIN_WORDS).size, 1024, "keine doppelten Wörter");
-  for (const w of PIN_WORDS) assert.match(w, /^[a-z]{3,5}$/, w);
+  assert.equal(PIN_WORDS.length, 10000);
+  assert.equal(new Set(PIN_WORDS).size, 10000, "keine doppelten Wörter");
+  for (const w of PIN_WORDS) assert.match(w, /^[a-z]{3,9}$/, w);
   assert.ok(!PIN_SPECIALS.includes("-") && !/\s/.test(PIN_SPECIALS), "Sonderzeichen überlebt die Normalisierung");
   const words = new Set<string>();
   const specials = new Set<string>();
@@ -155,7 +155,7 @@ test("Kopplungs-PIN: Wortliste und Zufall", () => {
     }
     specials.add(pin.slice(-1));
   }
-  assert.ok(words.size > 600, "Wörter sind breit gestreut");
+  assert.ok(words.size > 1100, "Wörter sind breit gestreut");
   assert.equal(specials.size, PIN_SPECIALS.length);
 });
 
