@@ -813,6 +813,10 @@ export class SyncEngine {
 			}
 			case "deleteLocal": {
 				if (!(await this.unchangedSinceScan(a.path, local))) return;
+				// The Drive file list can lag behind right after an upload, so a file missing
+				// from the list is not proof of a deletion elsewhere: check the file itself first.
+				const baseEntry = this.state.base[a.path];
+				if (baseEntry?.remoteId && (await this.drive.getMeta(baseEntry.remoteId))) return;
 				// Keep a copy first: settings files are deleted for good, and Obsidian's
 				// own setting may also delete notes permanently instead of using a trash.
 				await this.backupCurrent(a.path);
