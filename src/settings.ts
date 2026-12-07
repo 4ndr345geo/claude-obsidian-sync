@@ -156,5 +156,6 @@ export function normalizeState(stored: unknown): SyncState {
 	if (typeof state.folderId !== "string") state.folderId = "";
 	if (typeof state.folderName !== "string") state.folderName = "";
 	if (!isRecord(state.failures)) state.failures = {};
+	if (state.recentlyDeleted !== undefined && !isRecord(state.recentlyDeleted)) delete state.recentlyDeleted;
 	return state;
 }

@@ -42,7 +42,7 @@ test("Abbruch wird protokolliert", () => {
   assert.match(e, /❌ Synchronisierung abgebrochen: `Anmeldung bei Google fehlgeschlagen/);
 });
 
-test("neueste Einträge oben, alte werden entfernt und alte Wiki-Links werden bereinigt", () => {
+test("neueste Einträge oben, alte werden entfernt und bestehende Links bleiben standardmäßig erhalten", () => {
   let text = "";
   for (let i = 1; i <= 300; i++) text = addEntry(text, `## Eintrag ${i}\n- ↑ 1`, "iPad", 100);
   const entries = text.match(/^## Eintrag \d+$/gm)!;
@@ -50,15 +50,32 @@ test("neueste Einträge oben, alte werden entfernt und alte Wiki-Links werden be
   assert.ok(text.split("\n").length <= 110);
   assert.equal(text.match(/^# Sync-Protokoll – iPad$/gm)!.length, 1, "Kopfzeile nur einmal");
 
-  const legacy =
+  const withCustomAndLinks =
     "# Sync-Protokoll – Laptop\n\n" +
+    "> Neueste Einträge oben. Diese Datei schreibt nur das Gerät „Laptop“. Ältere Einträge werden automatisch entfernt. Einträge entstehen nur, wenn etwas übertragen wurde oder ein Fehler auftrat.\n\n" +
+    "Eigener Verweis: [[Projektübersicht]]\n\n" +
     "## 01.01.2026 12:00:00 · ✓ 1,0 s\n" +
     "- ↑ hochgeladen: [[Projekte/Idee]]\n" +
     "- ⚠ Konfliktkopie angelegt: [[Einkauf (Konflikt)]] (von [[Einkauf]])\n" +
     "- ⚠ Konfliktkopie angelegt: `bild (Konflikt).png` (von [[bild]])\n";
-  const cleaned = addEntry(legacy, "## 02.01.2026 12:00:00 · ✓ 0,5 s\n- ↑ hochgeladen: `Neu.md`", "Laptop [[Evil]]\n<script>");
-  assert.ok(!cleaned.includes("[["));
-  assert.ok(!cleaned.includes("<script>"));
+
+  const preserved = addEntry(
+    withCustomAndLinks,
+    "## 02.01.2026 12:00:00 · ✓ 0,5 s\n- ↑ hochgeladen: `Neu.md`",
+    "Laptop [[Evil]]\n<script>"
+  );
+  assert.ok(!preserved.includes("<script>"));
+  assert.ok(preserved.includes("Eigener Verweis: [[Projektübersicht]]"), "eigener Link im Kopfbereich bleibt");
+  assert.ok(preserved.includes("- ↑ hochgeladen: [[Projekte/Idee]]"), "bestehende Wiki-Links bleiben");
+  assert.ok(preserved.includes("- ⚠ Konfliktkopie angelegt: [[Einkauf (Konflikt)]] (von [[Einkauf]])"));
+
+  const cleaned = addEntry(
+    withCustomAndLinks,
+    "## 02.01.2026 12:00:00 · ✓ 0,5 s\n- ↑ hochgeladen: `Neu.md`",
+    "Laptop",
+    undefined,
+    true
+  );
   assert.ok(cleaned.includes("- ↑ hochgeladen: `Projekte/Idee.md`"));
   assert.ok(cleaned.includes("- ⚠ Konfliktkopie angelegt: `Einkauf (Konflikt).md` (von `Einkauf.md`)"));
   assert.ok(cleaned.includes("- ⚠ Konfliktkopie angelegt: `bild (Konflikt).png` (von `bild.md`)"));

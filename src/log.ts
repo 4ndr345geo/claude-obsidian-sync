@@ -148,15 +148,32 @@ function header(device: string): string {
 	);
 }
 
+function extractCustomPreamble(head: string): string {
+	if (!head.trim()) return "";
+	const lines = head.replace(/\r\n/g, "\n").split("\n");
+	let i = 0;
+	if (lines[i]?.startsWith("# Sync-Protokoll")) {
+		i++;
+		while (i < lines.length && lines[i].trim() === "") i++;
+	}
+	if (lines[i]?.startsWith("> Neueste Einträge oben.")) {
+		while (i < lines.length && lines[i].startsWith(">")) i++;
+		while (i < lines.length && lines[i].trim() === "") i++;
+	}
+	return lines.slice(i).join("\n").trim();
+}
+
 /** Puts the new entry on top and keeps at most maxLines lines of entries. */
 export function addEntry(
 	existing: string,
 	entry: string,
 	device: string,
 	maxLines = LOG_MAX_LINES,
-	stripWikiLinks = true
+	stripWikiLinks = false
 ): string {
 	const firstEntry = existing.indexOf("\n## ");
+	const headPart = firstEntry >= 0 ? existing.slice(0, firstEntry) : existing;
+	const customPreamble = extractCustomPreamble(headPart);
 	let old = firstEntry >= 0 ? existing.slice(firstEntry + 1) : "";
 	if (stripWikiLinks && old) old = stripLogWikiLinks(old);
 	const entries = [entry, ...old.split(/\n(?=## )/).map((e) => e.trim()).filter(Boolean)];
@@ -168,5 +185,6 @@ export function addEntry(
 		kept.push(e);
 		lines += n;
 	}
-	return `${header(device)}\n${kept.join("\n\n")}\n`;
+	const extra = customPreamble ? `\n${customPreamble}\n` : "";
+	return `${header(device)}${extra}\n${kept.join("\n\n")}\n`;
 }

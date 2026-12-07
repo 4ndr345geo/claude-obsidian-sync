@@ -315,7 +315,7 @@ export class DriveSyncSettingTab extends PluginSettingTab {
 				.setName("Wiki-Links im Sync-Protokoll verwenden")
 				.setDesc(
 					"Standardmäßig deaktiviert, damit Sync-Protokolle der Rechner nicht als riesige Knotenpunkte in der Graphensicht erscheinen. " +
-						"Deaktiviert werden Dateipfade als neutraler Text formatiert."
+						"Deaktiviert werden neue Einträge als neutraler Text formatiert; bestehende Links im Protokoll bleiben erhalten."
 				)
 				.addToggle((t) =>
 					t.setValue(s.logWikiLinks).onChange(async (v) => {

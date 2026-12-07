@@ -398,8 +398,8 @@ synchronisiert, du kannst also z. B. am Computer nachlesen, was auf dem iPad pas
 
 - Einträge entstehen nur, wenn etwas übertragen wurde oder ein Fehler auftrat. Neueste stehen oben,
   alte werden automatisch entfernt (max. ca. 500 Zeilen).
-- Dateipfade erscheinen standardmäßig als neutraler Code (keine `[[Wiki-Links]]`), damit die Geräte-Protokolle
-  die Graphensicht nicht überfrachten. Falls gewünscht, lassen sich Wiki-Links in den Einstellungen aktivieren.
+- Dateipfade erscheinen bei neuen Einträgen standardmäßig als neutraler Code (keine `[[Wiki-Links]]`), damit die Geräte-Protokolle
+  die Graphensicht nicht überfrachten. Falls gewünscht, lassen sich Wiki-Links in den Einstellungen aktivieren; bestehende Links im Protokoll werden nicht automatisch gelöscht (nur über „Alte Links bereinigen“).
 - Zugangsdaten (Token, Secret, Verbindungscode) werden nie protokolliert.
 - Befehl: **„Sync-Protokoll dieses Geräts öffnen“**. Abschalten und Ordner ändern geht in den Plugin-Einstellungen.
 

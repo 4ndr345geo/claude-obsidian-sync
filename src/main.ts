@@ -390,25 +390,16 @@ export default class DriveSyncPlugin extends Plugin {
 			const path = this.ownLogPath();
 			const vault = this.app.vault;
 			const existing = vault.getAbstractFileByPath(path);
-			if (!entry) {
-				if (!wikiLinks && existing instanceof TFile) {
-					const cur = await vault.cachedRead(existing);
-					const cleaned = stripLogWikiLinks(cur);
-					if (cleaned !== cur) {
-						await vault.process(existing, (old) => stripLogWikiLinks(old));
-					}
-				}
-				return;
-			}
+			if (!entry) return;
 			if (existing instanceof TFile) {
 				await vault.process(existing, (old) =>
-					addEntry(old, entry, this.settings.deviceName, undefined, !wikiLinks)
+					addEntry(old, entry, this.settings.deviceName, undefined, false)
 				);
 				return;
 			}
 			const folder = trimSlashes(this.settings.logFolder);
 			if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined);
-			await vault.create(path, addEntry("", entry, this.settings.deviceName, undefined, !wikiLinks));
+			await vault.create(path, addEntry("", entry, this.settings.deviceName, undefined, false));
 		} catch (e) {
 			console.error("[Google Drive Sync] Protokoll konnte nicht geschrieben werden", e);
 		}

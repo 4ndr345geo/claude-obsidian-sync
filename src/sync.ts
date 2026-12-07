@@ -25,6 +25,8 @@ export interface SyncState {
 	 * listing every file.
 	 */
 	remote?: RemoteCache;
+	/** Remote IDs trashed by this device recently (guards against lagging Drive listings/changes). */
+	recentlyDeleted?: Record<string, number>;
 }
 
 export interface RemoteCache {
@@ -40,6 +42,8 @@ export interface RemoteCache {
 
 /** A full listing now and then, in case the change feed missed something. */
 export const FULL_LIST_EVERY = 60 * 60_000;
+/** How long recently trashed remote IDs are double-checked against Drive list/change lag. */
+export const RECENT_DELETE_TTL = 15 * 60_000;
 /** Transfers running at the same time. */
 export const DEFAULT_PARALLEL = 4;
 /** Small files read for hashing are kept for the upload in the same run (no second read). */
@@ -313,6 +317,11 @@ export class SyncEngine {
 		const result: SyncResult = { uploaded: 0, downloaded: 0, deleted: 0, merged: 0, marked: [], conflicts: [], errors: [], configChanged: false, events: [], held: 0, backedUp: 0 };
 		this.backups.beginRun();
 		this.state.failures ??= {};
+		this.state.recentlyDeleted ??= {};
+		const nowMs = Date.now();
+		for (const [id, at] of Object.entries(this.state.recentlyDeleted)) {
+			if (typeof at !== "number" || nowMs - at > RECENT_DELETE_TTL) delete this.state.recentlyDeleted[id];
+		}
 		const tracker = new FailureTracker(this.state.failures, retryFailed);
 		/** Reports a failure of one file; a problem that just repeats itself is not reported again. */
 		const fileFailed = (path: string, e: unknown, kind: Parameters<FailureTracker["fail"]>[2], fp: string, folder = false): void => {
@@ -331,6 +340,7 @@ export class SyncEngine {
 				this.state.folderId = "";
 				this.state.base = {};
 				this.state.remote = undefined;
+				this.state.recentlyDeleted = {};
 			}
 		}
 		if (!this.state.folderId || this.state.folderName !== s.folderName) {
@@ -338,12 +348,28 @@ export class SyncEngine {
 			if (this.state.folderName !== s.folderName) {
 				// Different remote folder -> previous base state is meaningless.
 				this.state.base = {};
+				this.state.recentlyDeleted = {};
 			}
 			this.state.folderName = s.folderName;
 		}
 
 		onProgress?.("Lese Google Drive …");
-		const remoteList = await this.remoteFiles(this.state.folderId, retryFailed);
+		const rawRemoteList = await this.remoteFiles(this.state.folderId, retryFailed);
+		const remoteList: RemoteEntry[] = [];
+		for (const r of rawRemoteList) {
+			if (this.state.recentlyDeleted[r.id]) {
+				// Drive's file list or change feed can lag after trashing a file and still
+				// include it, while files.get?alt=media still downloads trashed files.
+				const stillAlive = await this.drive.getMeta(r.id);
+				if (!stillAlive) {
+					this.forgetRemote(r.id);
+					this.remoteStale();
+					continue;
+				}
+				delete this.state.recentlyDeleted[r.id];
+			}
+			remoteList.push(r);
+		}
 		const userExcluded = makeExcluder(s.excludes);
 		const configWanted = makeConfigFilter(this.vault.configDir, this.ownPluginId, s.config);
 		// The same rule for local and remote files. Unsafe paths (leaving the
@@ -432,7 +458,7 @@ export class SyncEngine {
 		for (const dup of plan.duplicates) {
 			const before = snapshot(result);
 			try {
-				await this.resolveDuplicate(dup, remotePlan, result);
+				await this.resolveDuplicate(dup, remotePlan, local, result);
 			} catch (e) {
 				if (e instanceof DriveError && e.scope === "sync") {
 					await this.persist();
@@ -787,9 +813,21 @@ export class SyncEngine {
 				}
 				return;
 			}
-			case "dropBase":
+			case "dropBase": {
+				const baseEntry = this.state.base[a.path];
+				if (baseEntry?.remoteId) {
+					const remoteNow = await this.drive.getMeta(baseEntry.remoteId);
+					if (remoteNow) {
+						// Drive's file list or change feed lagged: the file still exists remotely,
+						// so keep base intact instead of letting the next sync treat it as new and re-download it.
+						this.remoteStale();
+						return;
+					}
+					this.forgetRemote(baseEntry.remoteId);
+				}
 				await this.forget(a.path);
 				return;
+			}
 			case "upload": {
 				// Optimistic concurrency: overwrite only the version the plan was made for.
 				const expected = a.remoteId ? remoteById.get(a.remoteId)?.md5 : undefined;
@@ -816,7 +854,10 @@ export class SyncEngine {
 				// The Drive file list can lag behind right after an upload, so a file missing
 				// from the list is not proof of a deletion elsewhere: check the file itself first.
 				const baseEntry = this.state.base[a.path];
-				if (baseEntry?.remoteId && (await this.drive.getMeta(baseEntry.remoteId))) return;
+				if (baseEntry?.remoteId && (await this.drive.getMeta(baseEntry.remoteId))) {
+					this.remoteStale();
+					return;
+				}
 				// Keep a copy first: settings files are deleted for good, and Obsidian's
 				// own setting may also delete notes permanently instead of using a trash.
 				await this.backupCurrent(a.path);
@@ -829,6 +870,7 @@ export class SyncEngine {
 					if (f) await this.trash(f);
 					await this.removeEmptyParents(a.path);
 				}
+				this.forgetRemote(baseEntry?.remoteId);
 				await this.forget(a.path);
 				r.deleted++;
 				return;
@@ -839,7 +881,12 @@ export class SyncEngine {
 				const now = await this.drive.getMeta(a.remoteId);
 				const planned = remoteById.get(a.remoteId)?.md5;
 				if (now && planned && now.md5 !== planned) return;
-				if (now) await this.drive.trash(a.remoteId);
+				if (now) {
+					await this.drive.trash(a.remoteId);
+					this.markDeletedRemote(a.remoteId);
+				} else {
+					this.forgetRemote(a.remoteId);
+				}
 				await this.forget(a.path);
 				r.deleted++;
 				return;
@@ -1021,10 +1068,17 @@ export class SyncEngine {
 	}
 
 	/** Two remote files for the same path (created at the same time on two devices). */
-	private async resolveDuplicate(dup: RemoteEntry, all: RemoteEntry[], r: SyncResult): Promise<void> {
+	private async resolveDuplicate(
+		dup: RemoteEntry,
+		all: RemoteEntry[],
+		local: Map<string, LocalEntry>,
+		r: SyncResult
+	): Promise<void> {
 		const primary = all.find((x) => x.path === dup.path && x.id !== dup.id && x.md5 !== undefined);
-		if ((primary && primary.md5 === dup.md5) || this.isConfig(dup.path)) {
+		const deletedUnchangedCopy = !local.has(dup.path) && dup.md5 === this.state.base[dup.path]?.hash;
+		if ((primary && primary.md5 === dup.md5) || this.isConfig(dup.path) || deletedUnchangedCopy) {
 			await this.drive.trash(dup.id);
+			this.markDeletedRemote(dup.id);
 			return;
 		}
 		const data = await this.downloadVerified(dup.id, dup);
@@ -1033,6 +1087,7 @@ export class SyncEngine {
 		// Remove the duplicate before uploading the copy: if the upload fails,
 		// the copy is uploaded by the next sync instead of being created again.
 		await this.drive.trash(dup.id);
+		this.markDeletedRemote(dup.id);
 		r.conflicts.push(copy);
 		await this.uploadPath(copy);
 	}
@@ -1071,6 +1126,16 @@ export class SyncEngine {
 			inSubfolder
 		);
 		await this.setBaseFromData(path, data, entry.id);
+	}
+
+	private forgetRemote(remoteId?: string) {
+		if (remoteId && this.state.remote?.files) delete this.state.remote.files[remoteId];
+	}
+
+	private markDeletedRemote(remoteId: string) {
+		this.state.recentlyDeleted ??= {};
+		this.state.recentlyDeleted[remoteId] = Date.now();
+		this.forgetRemote(remoteId);
 	}
 
 	private async setBaseFromData(path: string, data: ArrayBuffer, remoteId: string) {

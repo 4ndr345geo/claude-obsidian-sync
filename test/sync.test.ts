@@ -119,3 +119,100 @@ test("ausgeschlossene Pfade werden ignoriert", async () => {
   await a.sync();
   assert.equal((await drive.listFiles()).length, 0);
 });
+
+test("lokal gelöschter Ordner kommt bei verzögerter Drive-Änderungsliste oder Dateiliste nicht zurück", async () => {
+  const { a, drive } = setup();
+  a.vault.set("WegOrdner/Notiz1.md", buf("Inhalt 1"));
+  a.vault.set("WegOrdner/Unter/Notiz2.md", buf("Inhalt 2"));
+  await a.sync(false, true);
+
+  // Benutzer löscht den gesamten Ordner lokal
+  a.vault.remove("WegOrdner/Notiz1.md");
+  a.vault.remove("WegOrdner/Unter/Notiz2.md");
+
+  // Simuliere verzögerte Drive-Änderungsliste (meldet entfernte IDs noch nicht zurück)
+  const origListChanges = drive.listChanges.bind(drive);
+  drive.listChanges = async (token: string) => {
+    const res = await origListChanges(token);
+    return { ...res, removed: [] };
+  };
+  await a.sync(false, false);
+
+  // Nächster Auto-Sync: darf weder über state.remote.files noch über verzögerte listFiles zurückkommen
+  const r2 = await a.sync(false, false);
+  assert.equal(r2.downloaded, 0);
+  assert.equal(a.vault.text("WegOrdner/Notiz1.md"), undefined);
+  assert.equal(a.vault.text("WegOrdner/Unter/Notiz2.md"), undefined);
+
+  // Selbst wenn eine volle listFiles() noch kurzzeitig eine gelöschte ID liefert, verhindert getMeta die Wiederherstellung
+  const trashedEntries = [...drive.files.entries()].filter(([, f]) => f.trashed);
+  assert.equal(trashedEntries.length, 2);
+  const origListFiles = drive.listFiles.bind(drive);
+  drive.listFiles = async () => [
+    ...(await origListFiles()),
+    ...trashedEntries.map(([id, f]) => ({
+      id,
+      path: f.path,
+      md5: "d41d8cd98f00b204e9800998ecf8427e",
+      modifiedTime: f.modifiedTime,
+      device: f.device,
+      size: f.data.byteLength,
+    })),
+  ];
+  const r3 = await a.sync(false, true);
+  assert.equal(r3.downloaded, 0);
+  assert.equal(a.vault.text("WegOrdner/Notiz1.md"), undefined);
+  assert.equal(a.vault.text("WegOrdner/Unter/Notiz2.md"), undefined);
+
+  // Wird die Datei in Drive explizit aus dem Papierkorb wiederhergestellt, synchronisiert sie wieder normal
+  drive.listFiles = origListFiles;
+  const [restoredId, restoredFile] = trashedEntries[0];
+  drive.files.set(restoredId, { ...restoredFile, trashed: false });
+  const r4 = await a.sync(false, true);
+  assert.equal(r4.downloaded, 1);
+  assert.equal(a.vault.text(restoredFile.path), new TextDecoder().decode(restoredFile.data));
+});
+
+test("dropBase löscht Basis nicht vorschnell, wenn Drive-Liste Datei nach lokalem Löschen kurz auslässt", async () => {
+  const { a, drive } = setup();
+  a.vault.set("Ordner/Vergessen.md", buf("Text"));
+  await a.sync(false, true);
+
+  // Lokal gelöscht, aber Drive-Liste lässt die Datei in einem Lauf vorübergehend aus
+  a.vault.remove("Ordner/Vergessen.md");
+  const origListFiles = drive.listFiles.bind(drive);
+  drive.listFiles = async () => [];
+  await a.sync(false, true);
+  assert.ok(a.state.base["Ordner/Vergessen.md"], "Basis bleibt erhalten, solange getMeta die Datei noch sieht");
+
+  // Sobald Drive die Datei wieder listet, wird sie sauber in Drive gelöscht statt erneut heruntergeladen
+  drive.listFiles = origListFiles;
+  const r2 = await a.sync(false, true);
+  assert.deepEqual([r2.downloaded, r2.deleted], [0, 1]);
+  assert.equal(a.vault.text("Ordner/Vergessen.md"), undefined);
+  assert.equal((await drive.listFiles()).length, 0);
+});
+
+test("lokal gelöschte Notiz mit veraltetem Drive-Duplikat erzeugt keine Konfliktkopie", async () => {
+  const { a, drive } = setup();
+  a.vault.set("Alt/Doppelt.md", buf("v1"));
+  await a.sync(false, true);
+  // Simuliere ein zweites (älteres/gleiches) Duplikat auf Drive sowie eine geänderte Hauptdatei oder gleiches Base
+  const [origId] = [...drive.files.keys()];
+  drive.files.set("dup1", {
+    path: "Alt/Doppelt.md",
+    data: buf("v1"),
+    modifiedTime: Date.now() - 5000,
+    device: "Handy",
+    trashed: false,
+  });
+  const orig = drive.files.get(origId)!;
+  drive.files.set(origId, { ...orig, data: buf("v2") });
+  a.vault.remove("Alt/Doppelt.md");
+
+  await a.sync(false, true);
+  // v1-Duplikat wurde bereinigt ohne Konfliktkopie anzulegen; v2 (neuer auf anderem Gerät) wurde geladen
+  const files = [...a.vault.data.keys()];
+  assert.deepEqual(files, ["Alt/Doppelt.md"]);
+  assert.equal(a.vault.text("Alt/Doppelt.md"), "v2");
+});
