@@ -27,6 +27,19 @@ export interface SyncState {
 	remote?: RemoteCache;
 	/** Remote IDs trashed by this device recently (guards against lagging Drive listings/changes). */
 	recentlyDeleted?: Record<string, number>;
+	/**
+	 * The sync state was thrown away (other or vanished Drive folder) although this
+	 * device had synchronised before: the next run is a careful re-match against
+	 * Google Drive (see REBASE in run()).
+	 */
+	rebase?: boolean;
+	/**
+	 * Files that exist only on this device and were found during such a re-match.
+	 * They may have been deleted on other devices long ago, so they are not
+	 * uploaded until the user confirms (command "Nur hier vorhandene Dateien hochladen").
+	 * Value: when they were found (ms).
+	 */
+	unconfirmed?: Record<string, number>;
 }
 
 export interface RemoteCache {
@@ -51,6 +64,13 @@ const READ_CACHE_FILE = 1024 * 1024;
 const READ_CACHE_TOTAL = 32 * 1024 * 1024;
 /** The sync state is written at most this often during a run (and always at its end). */
 const PERSIST_EVERY = 10_000;
+/**
+ * Re-match instead of merge: this many differing files without a sync state in one
+ * run mean the state was lost (a real "created on two devices at once" is rare).
+ */
+export const REBASE_CONFLICTS = 10;
+/** … or this many files only here, without a sync state, while Google Drive is not empty. */
+export const REBASE_LOCAL_ONLY = 20;
 
 /** Lets Obsidian draw and react to input during long loops (no frozen app on phones). */
 const yieldToUi = () => new Promise<void>((r) => setTimeout(r, 0));
@@ -67,6 +87,10 @@ export interface SyncSettingsView {
 	parallel?: number;
 	/** Larger files are not synchronised on this device (memory guard, see MAX_TEXT_BYTES too) */
 	maxFileBytes?: number;
+	/** Sync logs (one note per device) – they do not count as evidence of a lost sync state */
+	isLogFile?: (path: string) => boolean;
+	/** This device's own sync log: always uploaded, also during a re-match */
+	ownLog?: string;
 }
 
 /**
@@ -96,6 +120,8 @@ export type SyncEventKind =
 	| "merged"
 	| "marked"
 	| "copy"
+	| "rebased"
+	| "unconfirmed"
 	| "error";
 
 export interface SyncEvent {
@@ -122,6 +148,10 @@ export interface SyncResult {
 	held: number;
 	/** Previous versions saved to the local backup folder before they were replaced or deleted */
 	backedUp: number;
+	/** This run was a re-match against Google Drive (sync state was missing). */
+	rebase?: boolean;
+	/** Files only on this device that are held back until the user confirms the upload. */
+	unconfirmed?: string[];
 }
 
 /** Thrown before anything is changed when a sync would delete unusually many files. */
@@ -261,7 +291,10 @@ function recordEvents(r: SyncResult, b: ReturnType<typeof snapshot>, path: strin
 	for (const copy of r.conflicts.slice(b.copies)) r.events.push({ kind: "copy", path: copy, detail: path });
 	if (r.conflicts.length === b.copies && r.marked.length === b.marked && r.merged === b.merged) {
 		if (r.uploaded > b.up) r.events.push({ kind: "up", path });
-		if (r.downloaded > b.down) r.events.push({ kind: "down", path });
+		// A re-match download is reported as "rebased" by the action itself.
+		if (r.downloaded > b.down && !r.events.some((e) => e.kind === "rebased" && e.path === path)) {
+			r.events.push({ kind: "down", path });
+		}
 	}
 }
 
@@ -312,7 +345,12 @@ export class SyncEngine {
 	 * @param allowMassDelete  the user confirmed that many deletions are intended
 	 * @param retryFailed      try files that failed recently right away (manual sync)
 	 */
-	async run(onProgress?: (msg: string) => void, allowMassDelete = false, retryFailed = false): Promise<SyncResult> {
+	async run(
+		onProgress?: (msg: string) => void,
+		allowMassDelete = false,
+		retryFailed = false,
+		uploadUnconfirmed = false
+	): Promise<SyncResult> {
 		const s = this.settings();
 		const result: SyncResult = { uploaded: 0, downloaded: 0, deleted: 0, merged: 0, marked: [], conflicts: [], errors: [], configChanged: false, events: [], held: 0, backedUp: 0 };
 		this.backups.beginRun();
@@ -338,6 +376,7 @@ export class SyncEngine {
 		if (this.state.folderId && this.state.folderName === s.folderName) {
 			if (!(await this.drive.folderUsable(this.state.folderId))) {
 				this.state.folderId = "";
+				if (Object.keys(this.state.base).length) this.state.rebase = true;
 				this.state.base = {};
 				this.state.remote = undefined;
 				this.state.recentlyDeleted = {};
@@ -346,7 +385,9 @@ export class SyncEngine {
 		if (!this.state.folderId || this.state.folderName !== s.folderName) {
 			this.state.folderId = await this.drive.ensureFolder(s.folderName);
 			if (this.state.folderName !== s.folderName) {
-				// Different remote folder -> previous base state is meaningless.
+				// Different remote folder -> previous base state is meaningless. The local
+				// files are not news, though: match them carefully (see REBASE below).
+				if (Object.keys(this.state.base).length) this.state.rebase = true;
 				this.state.base = {};
 				this.state.recentlyDeleted = {};
 			}
@@ -427,7 +468,64 @@ export class SyncEngine {
 		const basePlan = Object.fromEntries(Object.entries(this.state.base).filter(([p]) => !held(p)));
 		result.held = tracker.held.size;
 
+		// Files waiting for the user's OK stay here until it comes, unless they turned
+		// up in Google Drive (then they are no longer "only here") or were deleted here.
+		const unconfirmed = (this.state.unconfirmed ??= {});
+		const remotePaths = new Set(remotePlan.map((r) => r.path));
+		for (const p of Object.keys(unconfirmed)) {
+			if (uploadUnconfirmed || remotePaths.has(p) || p in basePlan) delete unconfirmed[p];
+			// Held back, excluded for now, config sync off …: still waiting. Only a file
+			// that is really gone from this device leaves the list.
+			else if (!local.has(p) && !held(p) && !(await this.statLocal(p).catch(() => true))) delete unconfirmed[p];
+		}
+		const stillWaiting = Object.keys(unconfirmed).filter((p) => local.has(p));
+		for (const p of stillWaiting) local.delete(p);
+
 		const plan = planSync(local, remotePlan, basePlan);
+
+		// REBASE: without a sync state every differing file looks like a conflict and
+		// every file that exists only here looks new. After a lost state (other or
+		// vanished Drive folder, reset plugin data, a device offline for weeks) that
+		// would merge old copies into current notes and bring back files deleted
+		// elsewhere long ago. So: Google Drive wins for differing files (the local
+		// version goes to the backup folder first, see writeLocal), and files only
+		// here are held until the user confirms.
+		const logFile = (p: string) => !!s.isLogFile?.(p);
+		// Settings files keep their JSON merge (turning config sync on must not look like a lost state).
+		const rebasable = (a: Action) =>
+			a.type === "conflict" && !a.hasBase && !logFile(a.path) && !this.isConfig(a.path);
+		const noBaseConflicts = plan.actions.filter(rebasable).length;
+		const localOnlyNew = plan.actions.filter(
+			(a) => a.type === "upload" && !a.remoteId && !basePlan[a.path] && !logFile(a.path)
+		);
+		// An empty Drive folder (new or emptied) has nothing to match against: then
+		// the local files are the only copy and go up as before.
+		if (remotePlan.length === 0 && this.state.rebase) this.state.rebase = false;
+		const rebase =
+			!!this.state.rebase ||
+			noBaseConflicts >= REBASE_CONFLICTS ||
+			(Object.keys(basePlan).length === 0 && remotePlan.length > 0 && localOnlyNew.length >= REBASE_LOCAL_ONLY);
+		/** Files that Google Drive's version replaces in this run; the re-match is done once all have a state. */
+		const rebasedPaths: string[] = [];
+		if (rebase) {
+			result.rebase = true;
+			const now = Date.now();
+			plan.actions = plan.actions.flatMap((a): Action[] => {
+				if (a.type === "conflict" && (rebasable(a) || (!a.hasBase && logFile(a.path) && !this.isOwnLog(a.path, s)))) {
+					rebasedPaths.push(a.path);
+					return [{ type: "download", path: a.path, remoteId: a.remoteId, rebased: true }];
+				}
+				if (a.type === "upload" && !a.remoteId && !basePlan[a.path] && !(uploadUnconfirmed || this.isOwnLog(a.path, s))) {
+					unconfirmed[a.path] = now;
+					return [];
+				}
+				return [a];
+			});
+		}
+		result.unconfirmed = Object.keys(unconfirmed).filter((p) => local.has(p) || stillWaiting.includes(p)).sort();
+		for (const p of result.unconfirmed) {
+			if (!stillWaiting.includes(p)) result.events.push({ kind: "unconfirmed", path: p });
+		}
 		const work = plan.actions.filter((a) => a.type !== "setBase" && a.type !== "dropBase");
 		let done = 0;
 
@@ -589,8 +687,16 @@ export class SyncEngine {
 				/* keep the entry; checked again next time */
 			}
 		}
+		// The re-match is done once every differing file got its state; anything
+		// held back or failed is matched the same careful way next time.
+		// Held paths (e.g. too large for this device) are not part of it, or the flag could stick for ever.
+		if (this.state.rebase && rebasedPaths.every((p) => p in this.state.base)) this.state.rebase = false;
 		await this.persist();
 		return result;
+	}
+
+	private isOwnLog(path: string, s: SyncSettingsView): boolean {
+		return !!s.ownLog && s.ownLog === path;
 	}
 
 	/**
@@ -846,6 +952,7 @@ export class SyncEngine {
 				await this.writeLocal(a.path, data);
 				await this.setBaseFromData(a.path, data, a.remoteId);
 				r.downloaded++;
+				if (a.rebased) r.events.push({ kind: "rebased", path: a.path });
 				if (this.isConfig(a.path)) r.configChanged = true;
 				return;
 			}

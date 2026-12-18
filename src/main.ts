@@ -13,6 +13,7 @@ import {
 	ConfirmConnectModal,
 	ConfirmDisconnectModal,
 	confirmMassDelete,
+	confirmUploadUnconfirmed,
 	ConflictListModal,
 	DevicesOverviewModal,
 	FailureListModal,
@@ -58,6 +59,8 @@ export default class DriveSyncPlugin extends Plugin {
 	private massDelete: MassDeleteError | null = null;
 	/** The user confirmed the deletions for the next run only. */
 	private massDeleteConfirmed = false;
+	/** The user asked to upload the files held back after a re-match (next run only). */
+	private uploadUnconfirmedOnce = false;
 	private offline = false;
 	/** Login no longer valid: automatic syncs pause until the user reconnects or syncs manually. */
 	private authBroken = false;
@@ -93,6 +96,8 @@ export default class DriveSyncPlugin extends Plugin {
 				maxFileBytes: this.settings.maxFileMB * 1024 * 1024,
 				// The logs of other devices change all the time; their old versions are not worth keeping.
 				skipBackup: (p) => this.isLogFile(p),
+				isLogFile: (p) => this.isLogFile(p),
+				ownLog: this.ownLogPath(),
 			}),
 			`${this.app.vault.configDir}/plugins/${this.manifest.id}/base`,
 			() => this.saveAll(),
@@ -122,6 +127,12 @@ export default class DriveSyncPlugin extends Plugin {
 			id: "sync-now",
 			name: "Jetzt mit Google Drive synchronisieren",
 			callback: () => this.sync(true),
+		});
+
+		this.addCommand({
+			id: "upload-unconfirmed",
+			name: "Nur hier vorhandene Dateien hochladen (nach Abgleich ohne Sync-Stand)",
+			callback: () => void this.uploadUnconfirmed(),
 		});
 
 		this.addCommand({
@@ -298,6 +309,8 @@ export default class DriveSyncPlugin extends Plugin {
 		this.massDelete = null;
 		const allowMassDelete = this.massDeleteConfirmed;
 		this.massDeleteConfirmed = false;
+		const uploadUnconfirmed = this.uploadUnconfirmedOnce;
+		this.uploadUnconfirmedOnce = false;
 		this.syncing = true;
 		this.offline = false;
 		const progress = manual ? new Notice("Synchronisiere …", 0) : null;
@@ -306,7 +319,7 @@ export default class DriveSyncPlugin extends Plugin {
 			const result = await this.engine.run((msg) => {
 				this.statusEl.setText(`☁ ${msg}`);
 				progress?.setMessage(msg);
-			}, allowMassDelete, manual);
+			}, allowMassDelete, manual, uploadUnconfirmed);
 			if (this.drive.lastTokenScope && this.settings.grantedScope !== this.drive.lastTokenScope) {
 				this.settings.grantedScope = this.drive.lastTokenScope;
 				await this.saveAll();
@@ -324,6 +337,8 @@ export default class DriveSyncPlugin extends Plugin {
 			}
 			await this.writeLog(start, result, null);
 		} catch (e) {
+			// The user's OK to upload waiting files is kept for the next try.
+			if (uploadUnconfirmed) this.uploadUnconfirmedOnce = true;
 			this.lastError = (e as Error).message;
 			if (e instanceof MassDeleteError) {
 				this.massDelete = e;
@@ -374,6 +389,19 @@ export default class DriveSyncPlugin extends Plugin {
 		return logPath(this.settings.logFolder, this.settings.deviceName);
 	}
 
+	/** Uploads the files that a re-match without sync state held back (user's explicit OK). */
+	private async uploadUnconfirmed() {
+		const waiting = Object.keys(this.state.unconfirmed ?? {}).sort();
+		if (!waiting.length) {
+			new Notice("Google Drive Sync: Es warten keine Dateien auf Bestätigung.");
+			return;
+		}
+		if (!(await confirmUploadUnconfirmed(this.app, waiting))) return;
+		// Consumed by the next run (also when a run is going on right now and this one queues).
+		this.uploadUnconfirmedOnce = true;
+		await this.sync(true);
+	}
+
 	/** Writes one entry to "Sync-Protokoll/<Gerät>.md" (only this device writes that file). */
 	private async writeLog(start: Date, result: SyncResult | null, fatal: string | null) {
 		if (!this.settings.logEnabled) return;
@@ -385,7 +413,8 @@ export default class DriveSyncPlugin extends Plugin {
 				result,
 				fatal,
 				(p) => this.isLogFile(p),
-				wikiLinks
+				wikiLinks,
+				this.manifest.version
 			);
 			const path = this.ownLogPath();
 			const vault = this.app.vault;
@@ -458,6 +487,19 @@ export default class DriveSyncPlugin extends Plugin {
 		if (r.errors.length) {
 			console.error("[Google Drive Sync]", r.errors);
 			new Notice(`Google Drive Sync: ${r.errors.length} Fehler – ${r.errors[0]}`, 10000);
+		}
+		// Only when this run took something over or held something new back – not on every run while files wait.
+		if (r.rebase && ev.some((e) => e.kind === "rebased" || e.kind === "unconfirmed")) {
+			const waiting = r.unconfirmed?.length ?? 0;
+			new Notice(
+				"Google Drive Sync: Auf diesem Gerät fehlte der Sync-Stand (z. B. nach neuem Verbinden oder langer Pause). " +
+					"Abweichende Dateien wurden aus Google Drive übernommen, die eigenen Fassungen liegen in der lokalen Sicherung." +
+					(waiting
+						? ` ${waiting} Datei(en) gibt es nur hier – sie wurden nicht hochgeladen, weil sie auf anderen Geräten gelöscht sein können. ` +
+							"Details im Sync-Protokoll; hochladen mit dem Befehl „Nur hier vorhandene Dateien hochladen“."
+						: ""),
+				0
+			);
 		}
 		if (r.configChanged) {
 			const n = new Notice(

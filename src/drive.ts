@@ -333,15 +333,22 @@ export class DriveClient {
 	 * were deleted on another device".
 	 */
 	async folderUsable(folderId: string): Promise<boolean> {
+		let safeId: string;
 		try {
-			const safeId = checkId(folderId);
+			safeId = checkId(folderId);
+		} catch {
+			return false; // a damaged stored ID names no usable folder
+		}
+		try {
 			const res = await this.request({
 				url: `${API}/files/${encodeURIComponent(safeId)}?fields=id,trashed,mimeType`,
 			});
 			const f = safeJson(res);
 			return f.id === safeId && f.trashed === false && f.mimeType === FOLDER_MIME;
 		} catch (e) {
-			if (e instanceof DriveError && (e.kind === "notFound" || e.kind === "unexpected")) return false;
+			// Only "not there" means the folder is gone. Any other error (odd answer,
+			// login, network) must not make the device forget its sync state.
+			if (e instanceof DriveError && e.kind === "notFound") return false;
 			throw e;
 		}
 	}

@@ -412,3 +412,39 @@ export function confirmMassDelete(app: App, e: MassDeleteError): Promise<"delete
 		m.open();
 	});
 }
+
+/**
+ * Asks before files that exist only on this device are uploaded after a re-match
+ * without sync state: they may have been deleted on the other devices long ago.
+ */
+export function confirmUploadUnconfirmed(app: App, paths: string[]): Promise<boolean> {
+	return new Promise((resolve) => {
+		let ok = false;
+		const m = new Modal(app);
+		m.titleEl.setText("Nur hier vorhandene Dateien hochladen?");
+		m.contentEl.createEl("p", {
+			text:
+				`Diese ${paths.length} Datei(en) gibt es nur auf diesem Gerät. Weil hier der Sync-Stand fehlte, ist unklar, ` +
+				"ob sie neu sind oder auf anderen Geräten gelöscht wurden. Hochgeladen erscheinen sie wieder auf allen Geräten.",
+		});
+		const list = m.contentEl.createEl("ul");
+		for (const p of paths.slice(0, 30)) list.createEl("li", { text: p });
+		if (paths.length > 30) list.createEl("li", { text: `… und ${paths.length - 30} weitere` });
+		new Setting(m.contentEl)
+			.addButton((b) => {
+				b.setButtonText("Nicht hochladen").onClick(() => m.close());
+				window.setTimeout(() => b.buttonEl.focus(), 0);
+			})
+			.addButton((b) =>
+				b
+					.setButtonText(`${paths.length} Datei(en) hochladen`)
+					.setWarning()
+					.onClick(() => {
+						ok = true;
+						m.close();
+					})
+			);
+		m.onClose = () => resolve(ok);
+		m.open();
+	});
+}

@@ -39,6 +39,8 @@ const LABEL: Record<SyncEvent["kind"], string> = {
 	merged: "🔀 automatisch zusammengeführt",
 	marked: "⚠ Konflikt in der Notiz markiert",
 	copy: "⚠ Konfliktkopie angelegt",
+	rebased: "↓ Fassung aus Google Drive übernommen (eigene gesichert, Sync-Stand fehlte)",
+	unconfirmed: "⏸ nur auf diesem Gerät – nicht hochgeladen, bitte prüfen",
 	error: "❌ Fehler",
 };
 
@@ -95,21 +97,24 @@ export function formatEntry(
 	result: SyncResult | null,
 	fatalError: string | null,
 	isLogFile: (path: string) => boolean,
-	wikiLinks = false
+	wikiLinks = false,
+	/** Plugin version of this device, shown in each entry (which device runs which version) */
+	version?: string
 ): string | null {
 	const events = (result?.events ?? []).filter((e) => !isLogFile(e.path));
 	if (!fatalError && events.length === 0 && !(result?.errors.length)) return null;
 
 	const failed = !!fatalError || events.some((e) => e.kind === "error");
 	const secs = (durationMs / 1000).toFixed(1).replace(".", ",");
-	const lines = [`## ${formatDateTime(start)} · ${failed ? "❌" : "✓"} ${secs} s`];
+	const ver = version ? ` · v${version.replace(/[^\w.+-]/g, "").slice(0, 20)}` : "";
+	const lines = [`## ${formatDateTime(start)} · ${failed ? "❌" : "✓"} ${secs} s${ver}`];
 
 	if (fatalError) lines.push(`- ❌ Synchronisierung abgebrochen: ${code(fatalError)}`);
 
 	const count = (k: SyncEvent["kind"]) => events.filter((e) => e.kind === k).length;
 	const summary = [
 		["↑", count("up")],
-		["↓", count("down")],
+		["↓", count("down") + count("rebased")],
 		["🗑", count("delLocal") + count("delRemote")],
 		["🔀", count("merged")],
 		["⚠", count("marked") + count("copy")],
@@ -122,7 +127,7 @@ export function formatEntry(
 	if (summary.length) lines.push(`- ${summary.join(" · ")}`);
 
 	// Most important first: errors, conflicts, then the rest.
-	const order: SyncEvent["kind"][] = ["error", "marked", "copy", "merged", "delLocal", "delRemote", "down", "up"];
+	const order: SyncEvent["kind"][] = ["error", "unconfirmed", "marked", "copy", "rebased", "merged", "delLocal", "delRemote", "down", "up"];
 	const sorted = [...events].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
 	for (const e of sorted.slice(0, MAX_FILES_PER_ENTRY)) {
 		let line = `- ${LABEL[e.kind]}: ${link(e.path, wikiLinks)}`;
@@ -132,6 +137,12 @@ export function formatEntry(
 	}
 	if (sorted.length > MAX_FILES_PER_ENTRY) lines.push(`- … und ${sorted.length - MAX_FILES_PER_ENTRY} weitere`);
 	if (result?.configChanged) lines.push("- ⚙ Einstellungen übernommen (Obsidian neu laden)");
+	if (result?.rebase) {
+		lines.push("- 🔁 Abgleich ohne Sync-Stand: abweichende Dateien aus Google Drive übernommen, eigene Fassungen liegen in der lokalen Sicherung");
+	}
+	if (result?.unconfirmed?.length) {
+		lines.push(`- ⏸ ${result.unconfirmed.length} Datei(en) gibt es nur auf diesem Gerät. Sie wurden nicht hochgeladen, weil sie anderswo gelöscht sein können (Befehl „Nur hier vorhandene Dateien hochladen“)`);
+	}
 	if (result?.held) {
 		lines.push(`- ⏸ ${result.held} Datei(en) nach einem Fehler zurückgestellt, nächster Versuch automatisch (Befehl „Dateien mit Sync-Fehlern anzeigen“)`);
 	}

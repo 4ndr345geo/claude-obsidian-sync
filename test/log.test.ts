@@ -107,3 +107,14 @@ test("zwei Geräte mit Protokoll schaukeln sich nicht gegenseitig auf", async ()
     assert.ok(d.vault.text("Sync-Protokoll/iPad.md")?.includes("↓ heruntergeladen: `Notiz.md`"), d.name);
   }
 });
+
+test("Protokolleintrag nennt die Plugin-Version des Geräts", () => {
+  const isLog = () => false;
+  const r = { uploaded: 1, downloaded: 0, deleted: 0, merged: 0, marked: [], conflicts: [], errors: [], configChanged: false,
+    events: [{ kind: "up" as const, path: "a.md" }], held: 0, backedUp: 0 };
+  const e = formatEntry(new Date(2026, 11, 18, 17, 0, 0), 1500, r, null, isLog, false, "1.11.2")!;
+  assert.match(e.split("\n")[0], / · ✓ 1,5 s · v1\.11\.2$/);
+  const bad = formatEntry(new Date(), 10, null, "Fehler", isLog, false, "1.0`<b>](x)")!;
+  assert.match(bad.split("\n")[0], / · v1\.0bx$/);
+  assert.doesNotMatch(formatEntry(new Date(), 10, r, null, isLog)!.split("\n")[0], / · v/);
+});

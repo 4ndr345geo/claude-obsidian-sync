@@ -36,7 +36,8 @@ export interface BaseEntry {
 
 export type Action =
 	| { type: "upload"; path: string; remoteId?: string }
-	| { type: "download"; path: string; remoteId: string }
+	/** rebased: chosen instead of a merge because the sync state was missing (see REBASE in sync.ts) */
+	| { type: "download"; path: string; remoteId: string; rebased?: boolean }
 	| { type: "deleteLocal"; path: string }
 	| { type: "deleteRemote"; path: string; remoteId: string }
 	| { type: "conflict"; path: string; remoteId: string; hasBase: boolean }
