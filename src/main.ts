@@ -7,12 +7,13 @@ import {
 } from "./auth";
 import { GDriveSyncDashboardView, VIEW_TYPE_GDRIVE_SYNC } from "./dashboardView";
 import { Credentials, DriveClient, DriveError } from "./drive";
-import { addEntry, formatDateTime, formatEntry, logPath, makeLogMatcher, stripLogWikiLinks } from "./log";
+import { addEntry, formatDateTime, formatEntry, formatStartEntry, logPath, makeLogMatcher, settleStartEntries, stripLogWikiLinks } from "./log";
 import {
 	BackupListModal,
 	ConfirmConnectModal,
 	ConfirmDisconnectModal,
 	confirmMassDelete,
+	confirmUploadUnconfirmed,
 	ConflictListModal,
 	DevicesOverviewModal,
 	FailureListModal,
@@ -33,7 +34,7 @@ import {
 	trimSlashes,
 } from "./settings";
 import { DriveSyncSettingTab } from "./settingsTab";
-import { MassDeleteError, SyncEngine, SyncResult, SyncState } from "./sync";
+import { MassDeleteError, PlannedRun, SyncEngine, SyncResult, SyncState } from "./sync";
 import { findConflictFiles } from "./vaultScan";
 
 /** The internal command registry of Obsidian, missing from the public typings. */
@@ -58,6 +59,11 @@ export default class DriveSyncPlugin extends Plugin {
 	private massDelete: MassDeleteError | null = null;
 	/** The user confirmed the deletions for the next run only. */
 	private massDeleteConfirmed = false;
+	/** The user asked to upload the files held back after a re-match (next run only). */
+	private uploadUnconfirmedOnce = false;
+	/** Start of the current run and whether its start entry is in the log (see writeStartEntry). */
+	private runStart: Date | null = null;
+	private startEntryWritten = false;
 	private offline = false;
 	/** Login no longer valid: automatic syncs pause until the user reconnects or syncs manually. */
 	private authBroken = false;
@@ -93,6 +99,9 @@ export default class DriveSyncPlugin extends Plugin {
 				maxFileBytes: this.settings.maxFileMB * 1024 * 1024,
 				// The logs of other devices change all the time; their old versions are not worth keeping.
 				skipBackup: (p) => this.isLogFile(p),
+				isLogFile: (p) => this.isLogFile(p),
+				ownLog: this.ownLogPath(),
+				onStart: (planned) => this.writeStartEntry(planned),
 			}),
 			`${this.app.vault.configDir}/plugins/${this.manifest.id}/base`,
 			() => this.saveAll(),
@@ -122,6 +131,12 @@ export default class DriveSyncPlugin extends Plugin {
 			id: "sync-now",
 			name: "Jetzt mit Google Drive synchronisieren",
 			callback: () => this.sync(true),
+		});
+
+		this.addCommand({
+			id: "upload-unconfirmed",
+			name: "Nur hier vorhandene Dateien hochladen (nach Abgleich ohne Sync-Stand)",
+			callback: () => void this.uploadUnconfirmed(),
 		});
 
 		this.addCommand({
@@ -298,15 +313,19 @@ export default class DriveSyncPlugin extends Plugin {
 		this.massDelete = null;
 		const allowMassDelete = this.massDeleteConfirmed;
 		this.massDeleteConfirmed = false;
+		const uploadUnconfirmed = this.uploadUnconfirmedOnce;
+		this.uploadUnconfirmedOnce = false;
 		this.syncing = true;
 		this.offline = false;
 		const progress = manual ? new Notice("Synchronisiere …", 0) : null;
 		const start = new Date();
+		this.runStart = start;
+		this.startEntryWritten = false;
 		try {
 			const result = await this.engine.run((msg) => {
 				this.statusEl.setText(`☁ ${msg}`);
 				progress?.setMessage(msg);
-			}, allowMassDelete, manual);
+			}, allowMassDelete, manual, uploadUnconfirmed);
 			if (this.drive.lastTokenScope && this.settings.grantedScope !== this.drive.lastTokenScope) {
 				this.settings.grantedScope = this.drive.lastTokenScope;
 				await this.saveAll();
@@ -324,6 +343,8 @@ export default class DriveSyncPlugin extends Plugin {
 			}
 			await this.writeLog(start, result, null);
 		} catch (e) {
+			// The user's OK to upload waiting files is kept for the next try.
+			if (uploadUnconfirmed) this.uploadUnconfirmedOnce = true;
 			this.lastError = (e as Error).message;
 			if (e instanceof MassDeleteError) {
 				this.massDelete = e;
@@ -356,6 +377,8 @@ export default class DriveSyncPlugin extends Plugin {
 			}
 			await this.writeLog(start, null, this.lastError);
 		} finally {
+			// A run that ends without a log entry (offline, repeated error) takes its start entry back.
+			if (this.startEntryWritten) await this.writeLog(start, null, null);
 			progress?.hide();
 			this.syncing = false;
 			this.renderStatus();
@@ -374,9 +397,50 @@ export default class DriveSyncPlugin extends Plugin {
 		return logPath(this.settings.logFolder, this.settings.deviceName);
 	}
 
+	/** Uploads the files that a re-match without sync state held back (user's explicit OK). */
+	private async uploadUnconfirmed() {
+		const waiting = Object.keys(this.state.unconfirmed ?? {}).sort();
+		if (!waiting.length) {
+			new Notice("Google Drive Sync: Es warten keine Dateien auf Bestätigung.");
+			return;
+		}
+		if (!(await confirmUploadUnconfirmed(this.app, waiting))) return;
+		// Consumed by the next run (also when a run is going on right now and this one queues).
+		this.uploadUnconfirmedOnce = true;
+		await this.sync(true);
+	}
+
 	/** Writes one entry to "Sync-Protokoll/<Gerät>.md" (only this device writes that file). */
+	/**
+	 * Notes in the log that a run with real work has started. If the run never
+	 * ends (app closed, crash), the entry stays and the next entry marks it as
+	 * unfinished. Written only for runs with work, so quiet runs do not change the log.
+	 */
+	private async writeStartEntry(planned: PlannedRun) {
+		if (!this.settings.logEnabled || !this.runStart) return;
+		const entry = formatStartEntry(this.runStart, planned, this.manifest.version);
+		await this.updateLog((old) => addEntry(settleStartEntries(old, null), entry, this.settings.deviceName, undefined, false));
+		this.startEntryWritten = true;
+	}
+
+	/** Changes this device's log note (creating it, and its folder, when missing). */
+	private async updateLog(change: (old: string) => string) {
+		const path = this.ownLogPath();
+		const vault = this.app.vault;
+		const existing = vault.getAbstractFileByPath(path);
+		if (existing instanceof TFile) {
+			await vault.process(existing, change);
+			return;
+		}
+		const folder = trimSlashes(this.settings.logFolder);
+		if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined);
+		await vault.create(path, change(""));
+	}
+
 	private async writeLog(start: Date, result: SyncResult | null, fatal: string | null) {
 		if (!this.settings.logEnabled) return;
+		const hadStart = this.startEntryWritten && this.runStart === start;
+		this.startEntryWritten = false;
 		try {
 			const wikiLinks = this.settings.logWikiLinks;
 			const entry = formatEntry(
@@ -385,21 +449,15 @@ export default class DriveSyncPlugin extends Plugin {
 				result,
 				fatal,
 				(p) => this.isLogFile(p),
-				wikiLinks
+				wikiLinks,
+				this.manifest.version
 			);
-			const path = this.ownLogPath();
-			const vault = this.app.vault;
-			const existing = vault.getAbstractFileByPath(path);
-			if (!entry) return;
-			if (existing instanceof TFile) {
-				await vault.process(existing, (old) =>
-					addEntry(old, entry, this.settings.deviceName, undefined, false)
-				);
-				return;
-			}
-			const folder = trimSlashes(this.settings.logFolder);
-			if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined);
-			await vault.create(path, addEntry("", entry, this.settings.deviceName, undefined, false));
+			// This run's start entry gives way to its end entry (or just goes, if nothing happened).
+			if (!entry && !hadStart) return;
+			await this.updateLog((old) => {
+				const settled = settleStartEntries(old, hadStart ? start : null);
+				return entry ? addEntry(settled, entry, this.settings.deviceName, undefined, false) : settled;
+			});
 		} catch (e) {
 			console.error("[Google Drive Sync] Protokoll konnte nicht geschrieben werden", e);
 		}
@@ -458,6 +516,19 @@ export default class DriveSyncPlugin extends Plugin {
 		if (r.errors.length) {
 			console.error("[Google Drive Sync]", r.errors);
 			new Notice(`Google Drive Sync: ${r.errors.length} Fehler – ${r.errors[0]}`, 10000);
+		}
+		// Only when this run took something over or held something new back – not on every run while files wait.
+		if (r.rebase && ev.some((e) => e.kind === "rebased" || e.kind === "unconfirmed")) {
+			const waiting = r.unconfirmed?.length ?? 0;
+			new Notice(
+				"Google Drive Sync: Auf diesem Gerät fehlte der Sync-Stand (z. B. nach neuem Verbinden oder langer Pause). " +
+					"Abweichende Dateien wurden aus Google Drive übernommen, die eigenen Fassungen liegen in der lokalen Sicherung." +
+					(waiting
+						? ` ${waiting} Datei(en) gibt es nur hier – sie wurden nicht hochgeladen, weil sie auf anderen Geräten gelöscht sein können. ` +
+							"Details im Sync-Protokoll; hochladen mit dem Befehl „Nur hier vorhandene Dateien hochladen“."
+						: ""),
+				0
+			);
 		}
 		if (r.configChanged) {
 			const n = new Notice(
