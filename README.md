@@ -304,6 +304,32 @@ am Computer angezeigte **Einmal-PIN** (z. B. `HUTofenRADmais4721!`) eingeben und
   (vor allem auf dem Handy) nicht einfriert. Die Statusleiste zeigt den Fortschritt.
 - Unveränderte Dateien werden anhand von Änderungszeit und Größe erkannt und nicht neu gelesen.
 
+## Gerät ohne Sync-Stand (z. B. nach langer Pause)
+
+Jedes Gerät merkt sich pro Datei, welche Fassung beim letzten Sync auf beiden Seiten gleich war
+(Sync-Stand). Daran erkennt es, wer etwas geändert hat. Geht dieser Stand verloren (anderer oder
+verschwundener Drive-Ordner, zurückgesetzte Plugin-Daten), kann das Gerät nicht mehr unterscheiden,
+ob seine Fassung neu oder nur alt ist. Seit **1.12.0** gilt dann ein **Abgleich ohne Sync-Stand**:
+
+- **Datei unterscheidet sich:** Die Fassung aus Google Drive wird übernommen, die eigene vorher in
+  `.obsidian/sync-history` gesichert. Es wird nichts gemischt.
+- **Datei gibt es nur auf diesem Gerät:** Sie wird **nicht** hochgeladen – sie kann auf den anderen
+  Geräten längst gelöscht sein. Sie wartet, bis du sie mit dem Befehl
+  **„Nur hier vorhandene Dateien hochladen“** bestätigst (zeigt vorher eine Liste).
+- **Erkannt** wird der Fall am verworfenen Sync-Stand oder am Muster: ab 10 Konflikten ohne Sync-Stand
+  in einem Lauf oder ab 20 nur lokal vorhandenen Dateien bei leerem Sync-Stand und gefülltem Drive-Ordner.
+  Einstellungsdateien zählen nicht mit und werden weiter zusammengeführt. Ist der Drive-Ordner leer,
+  wird wie bisher alles hochgeladen.
+- Eine unklare Antwort von Google beim Prüfen des Drive-Ordners verwirft den Sync-Stand nicht mehr,
+  der Lauf bricht stattdessen ab.
+- Protokoll (🔁 Abgleich ohne Sync-Stand, ⏸ nur auf diesem Gerät) und eine Meldung zeigen, was passiert ist.
+
+Auslöser war ein iPad, das wochenlang offline war: Es mischte nach dem Neu-Verbinden alte Fassungen
+in aktuelle Notizen und lud längst gelöschte Notizen wieder hoch.
+
+**Folge für ein neues Gerät mit eigenen Notizen:** Verbindet sich ein Gerät mit 20 oder mehr eigenen
+Notizen mit einem schon gefüllten Drive-Ordner, gehen diese erst nach Bestätigung hoch.
+
 ## Geräte mit unterschiedlichen Plugin-Versionen
 
 Notizen und Anhänge lassen sich zwischen allen Versionen ab 1.1.2 synchronisieren; das Format in
@@ -384,11 +410,13 @@ bisherige Version gesichert, in
 ## Sync-Protokoll
 
 Jedes Gerät schreibt ein Protokoll als Notiz nach **`Sync-Protokoll/<Gerätename>.md`**. Weil jedes Gerät
-nur seine eigene Datei schreibt, gibt es dabei keine Konflikte. Die Protokolle werden ganz normal
-synchronisiert, du kannst also z. B. am Computer nachlesen, was auf dem iPad passiert ist.
+nur seine eigene Datei schreibt, werden Protokolle nie zusammengeführt (seit 1.12.1): Beim Protokoll
+eines anderen Geräts gilt die Fassung aus Google Drive, beim eigenen die Fassung auf dem Gerät. Die
+Protokolle werden ganz normal synchronisiert, du kannst also z. B. am Computer nachlesen, was auf dem
+iPad passiert ist.
 
 ```markdown
-## 05.11.2026 14:03:12 · ✓ 2,1 s
+## 05.11.2026 14:03:12 · ✓ 2,1 s · v1.12.2
 - ↑ 1 · ↓ 2 · ⚠ 1
 - ⚠ Konflikt in der Notiz markiert: `Einkauf.md`
 - ↓ heruntergeladen: `Projekte/Idee.md`
@@ -398,6 +426,11 @@ synchronisiert, du kannst also z. B. am Computer nachlesen, was auf dem iPad pas
 
 - Einträge entstehen nur, wenn etwas übertragen wurde oder ein Fehler auftrat. Neueste stehen oben,
   alte werden automatisch entfernt (max. ca. 500 Zeilen).
+- Jeder Eintrag nennt die **Plugin-Version** des Geräts (`· v1.12.2`, seit 1.12.0).
+- **Start-Eintrag:** Hat ein Lauf etwas zu übertragen, steht sofort `⏳ läuft … · geplant: ↑ · ↓ · 🔀/⚠ · 🗑`
+  im Protokoll; der End-Eintrag ersetzt ihn. Endet ein Lauf nie (App geschlossen, Absturz), markiert
+  der nächste Eintrag ihn als `⚠ nicht beendet`. Läufe ohne Änderungen schreiben weiterhin nichts.
+- Ein Elternlink wie `[[Sync-Protokoll]]` in der ersten Zeile bleibt erhalten; der Kopf steht nur einmal (seit 1.12.2).
 - Dateipfade erscheinen bei neuen Einträgen standardmäßig als neutraler Code (keine `[[Wiki-Links]]`), damit die Geräte-Protokolle
   die Graphensicht nicht überfrachten. Falls gewünscht, lassen sich Wiki-Links in den Einstellungen aktivieren; bestehende Links im Protokoll werden nicht automatisch gelöscht (nur über „Alte Links bereinigen“).
 - Zugangsdaten (Token, Secret, Verbindungscode) werden nie protokolliert.
