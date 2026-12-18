@@ -500,6 +500,18 @@ export class SyncEngine {
 
 		const plan = planSync(local, remotePlan, basePlan);
 
+		// Sync logs have exactly one writer each ("only device X writes this file"):
+		// they are never merged. Another device's log: Google Drive wins. Own log: this
+		// device wins. Merging them only produced conflict boxes inside the logs.
+		const logFile = (p: string) => !!s.isLogFile?.(p);
+		plan.actions = plan.actions.map((a): Action =>
+			a.type === "conflict" && logFile(a.path)
+				? this.isOwnLog(a.path, s)
+					? { type: "upload", path: a.path, remoteId: a.remoteId }
+					: { type: "download", path: a.path, remoteId: a.remoteId }
+				: a
+		);
+
 		// REBASE: without a sync state every differing file looks like a conflict and
 		// every file that exists only here looks new. After a lost state (other or
 		// vanished Drive folder, reset plugin data, a device offline for weeks) that
@@ -507,7 +519,6 @@ export class SyncEngine {
 		// elsewhere long ago. So: Google Drive wins for differing files (the local
 		// version goes to the backup folder first, see writeLocal), and files only
 		// here are held until the user confirms.
-		const logFile = (p: string) => !!s.isLogFile?.(p);
 		// Settings files keep their JSON merge (turning config sync on must not look like a lost state).
 		const rebasable = (a: Action) =>
 			a.type === "conflict" && !a.hasBase && !logFile(a.path) && !this.isConfig(a.path);
@@ -528,7 +539,7 @@ export class SyncEngine {
 			result.rebase = true;
 			const now = Date.now();
 			plan.actions = plan.actions.flatMap((a): Action[] => {
-				if (a.type === "conflict" && (rebasable(a) || (!a.hasBase && logFile(a.path) && !this.isOwnLog(a.path, s)))) {
+				if (a.type === "conflict" && rebasable(a)) {
 					rebasedPaths.push(a.path);
 					return [{ type: "download", path: a.path, remoteId: a.remoteId, rebased: true }];
 				}

@@ -227,3 +227,34 @@ test("echter Drive-Client: nur „nicht gefunden“ bedeutet, der Ordner ist weg
   answer = { status: 500, json: { error: { code: 500 } } };
   await assert.rejects(() => d.folderUsable("abc"), "Störung bei Google: Lauf bricht ab, Sync-Stand bleibt");
 });
+
+test("Protokolle werden nie zusammengeführt: fremdes gewinnt aus Drive, eigenes vom Gerät", async () => {
+  const drive = new FakeDrive();
+  const laptop = device(drive, "Laptop");
+  const ipad = device(drive, "iPad");
+  const withLogs = (d: ReturnType<typeof device>, own: string) => {
+    const eng = d.engine as unknown as { settings: () => Record<string, unknown> };
+    const orig = eng.settings.bind(d.engine);
+    eng.settings = () => ({ ...orig(), isLogFile: (p: string) => p.startsWith("Sync-Protokoll/"), ownLog: own });
+  };
+  withLogs(laptop, "Sync-Protokoll/Laptop.md");
+  withLogs(ipad, "Sync-Protokoll/iPad.md");
+  laptop.vault.set("Sync-Protokoll/Laptop.md", buf("# L\n\n## alt\n"));
+  ipad.vault.set("Sync-Protokoll/iPad.md", buf("# I\n\n## alt\n"));
+  await laptop.sync(); await ipad.sync(); await laptop.sync();
+  // Wie am 18.12.: dem iPad fehlt der Sync-Stand für beide Protokolle, beide Seiten weichen ab.
+  delete ipad.state.base["Sync-Protokoll/Laptop.md"];
+  delete ipad.state.base["Sync-Protokoll/iPad.md"];
+  ipad.vault.set("Sync-Protokoll/Laptop.md", buf("# L\n\n## uralte iPad-Kopie\n"));
+  laptop.vault.set("Sync-Protokoll/Laptop.md", buf("# L\n\n## neu vom Laptop\n\n## alt\n"));
+  laptop.vault.set("Sync-Protokoll/iPad.md", buf("# I\n\n## fremd verändert\n"));
+  await laptop.sync();
+  ipad.vault.set("Sync-Protokoll/iPad.md", buf("# I\n\n## neu vom iPad\n\n## alt\n"));
+  const r = await ipad.sync();
+  await laptop.sync();
+  assert.equal(r.marked.length, 0);
+  for (const d of [laptop, ipad]) {
+    assert.equal(d.vault.text("Sync-Protokoll/Laptop.md"), "# L\n\n## neu vom Laptop\n\n## alt\n", `${d.name}: Laptop-Protokoll`);
+    assert.equal(d.vault.text("Sync-Protokoll/iPad.md"), "# I\n\n## neu vom iPad\n\n## alt\n", `${d.name}: iPad-Protokoll`);
+  }
+});
