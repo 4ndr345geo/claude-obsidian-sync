@@ -91,6 +91,23 @@ export interface SyncSettingsView {
 	isLogFile?: (path: string) => boolean;
 	/** This device's own sync log: always uploaded, also during a re-match */
 	ownLog?: string;
+	/**
+	 * Called once the plan is final and before anything is transferred, if there is
+	 * real work (log files aside). The plugin notes the start in the sync log, so a
+	 * run that never ends (app closed, crash) still leaves a trace. Errors are ignored.
+	 */
+	onStart?: (planned: PlannedRun) => Promise<void>;
+}
+
+/** What a run is about to do (for the start entry in the sync log). */
+export interface PlannedRun {
+	up: number;
+	down: number;
+	conflicts: number;
+	delLocal: number;
+	delRemote: number;
+	rebase: boolean;
+	waiting: number;
 }
 
 /**
@@ -551,6 +568,24 @@ export class SyncEngine {
 				.filter((a) => (a.type === "deleteLocal" || a.type === "deleteRemote") && this.isConfig(a.path))
 				.map((a) => a.path);
 			throw err;
+		}
+
+		const real = work.filter((a) => !logFile(a.path));
+		if (s.onStart && (real.length || plan.duplicates.length)) {
+			const n = (t: Action["type"]) => real.filter((a) => a.type === t).length;
+			try {
+				await s.onStart({
+					up: n("upload"),
+					down: n("download"),
+					conflicts: n("conflict") + plan.duplicates.length,
+					delLocal: n("deleteLocal"),
+					delRemote: n("deleteRemote"),
+					rebase,
+					waiting: result.unconfirmed?.length ?? 0,
+				});
+			} catch (e) {
+				console.warn("[Google Drive Sync] Start-Eintrag im Protokoll fehlgeschlagen", e);
+			}
 		}
 
 		for (const dup of plan.duplicates) {

@@ -118,3 +118,40 @@ test("Protokolleintrag nennt die Plugin-Version des Geräts", () => {
   assert.match(bad.split("\n")[0], / · v1\.0bx$/);
   assert.doesNotMatch(formatEntry(new Date(), 10, r, null, isLog)!.split("\n")[0], / · v/);
 });
+
+test("Start-Eintrag: wird vom End-Eintrag ersetzt, liegen gebliebene gelten als nicht beendet", async () => {
+  const { formatStartEntry, settleStartEntries } = await import("../src/log");
+  const t1 = new Date(2026, 11, 18, 17, 11, 0), t2 = new Date(2026, 11, 18, 17, 30, 0);
+  const planned = { up: 85, down: 0, conflicts: 50, delLocal: 0, delRemote: 0, rebase: true, waiting: 3 };
+  const s1 = formatStartEntry(t1, planned, "1.11.2");
+  assert.match(s1, /^## 18\.12\.2026 17:11:00 · ⏳ läuft … · v1\.11\.2\n- geplant: ↑ 85 · 🔀\/⚠ 50\n- 🔁 Abgleich ohne Sync-Stand\n- ⏸ 3/);
+  let log = addEntry("", "## 18.12.2026 17:05:03 · ✓ 2,1 s\n- ↑ 1", "iPad");
+  log = addEntry(log, s1, "iPad");
+  // App wird geschlossen: kein End-Eintrag. Der nächste Lauf startet:
+  const s2 = formatStartEntry(t2, { ...planned, rebase: false, waiting: 0 }, "1.11.2");
+  log = addEntry(settleStartEntries(log, null), s2, "iPad");
+  assert.match(log, /17:11:00 · ⚠ nicht beendet/);
+  assert.match(log, /17:30:00 · ⏳ läuft/);
+  // Lauf 2 endet normal: sein Start-Eintrag weicht dem End-Eintrag.
+  log = addEntry(settleStartEntries(log, t2), "## 18.12.2026 17:30:00 · ✓ 3,0 s\n- ↑ 85", "iPad");
+  assert.equal((log.match(/17:30:00/g) ?? []).length, 1);
+  assert.doesNotMatch(log, /⏳/);
+  assert.match(log, /17:11:00 · ⚠ nicht beendet[\s\S]*17:05:03 · ✓/);
+  assert.ok(log.startsWith("# Sync-Protokoll – iPad"));
+});
+
+test("Start-Hook: nur bei echter Arbeit, nicht bei ruhigen Läufen", async () => {
+  const { FakeDrive, buf, device } = await import("./fakes");
+  const drive = new FakeDrive();
+  const a = device(drive, "Laptop");
+  const calls: unknown[] = [];
+  const eng = a.engine as unknown as { settings: () => Record<string, unknown> };
+  const orig = eng.settings.bind(a.engine);
+  eng.settings = () => ({ ...orig(), onStart: async (p: unknown) => { calls.push(p); } });
+  a.vault.set("n.md", buf("x"));
+  await a.sync();
+  assert.equal(calls.length, 1);
+  assert.equal((calls[0] as { up: number }).up, 1);
+  await a.sync();
+  assert.equal(calls.length, 1, "ruhiger Lauf: kein Start-Eintrag");
+});

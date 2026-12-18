@@ -1,4 +1,4 @@
-import type { SyncEvent, SyncResult } from "./sync";
+import type { PlannedRun, SyncEvent, SyncResult } from "./sync";
 
 /**
  * Sync log as a note per device: "<folder>/<device>.md".
@@ -147,6 +147,38 @@ export function formatEntry(
 		lines.push(`- ⏸ ${result.held} Datei(en) nach einem Fehler zurückgestellt, nächster Versuch automatisch (Befehl „Dateien mit Sync-Fehlern anzeigen“)`);
 	}
 	return lines.join("\n");
+}
+
+/** Heading mark of a run that has started and not (yet) ended. */
+const RUNNING = "⏳ läuft …";
+const UNFINISHED = "⚠ nicht beendet (App geschlossen oder abgestürzt?)";
+
+/** Entry written when a run with real work starts; replaced by the normal entry at its end. */
+export function formatStartEntry(start: Date, planned: PlannedRun, version?: string): string {
+	const ver = version ? ` · v${version.replace(/[^\w.+-]/g, "").slice(0, 20)}` : "";
+	const parts = [
+		["↑", planned.up],
+		["↓", planned.down],
+		["🔀/⚠", planned.conflicts],
+		["🗑", planned.delLocal + planned.delRemote],
+	]
+		.filter(([, n]) => n)
+		.map(([sym, n]) => `${sym} ${n}`);
+	const lines = [`## ${formatDateTime(start)} · ${RUNNING}${ver}`, `- geplant: ${parts.join(" · ") || "–"}`];
+	if (planned.rebase) lines.push("- 🔁 Abgleich ohne Sync-Stand");
+	if (planned.waiting) lines.push(`- ⏸ ${planned.waiting} Datei(en) warten auf Bestätigung`);
+	return lines.join("\n");
+}
+
+/**
+ * Takes the start entry of this run out of the log text (its end entry replaces it)
+ * and marks start entries of earlier runs, which never ended, as unfinished.
+ */
+export function settleStartEntries(text: string, start: Date | null): string {
+	const own = start ? `## ${formatDateTime(start)} · ${RUNNING}` : null;
+	const parts = text.split(/\n(?=## )/);
+	const kept = parts.filter((p) => !(own && p.startsWith(own)));
+	return kept.join("\n").split(` · ${RUNNING}`).join(` · ${UNFINISHED}`);
 }
 
 function header(device: string): string {
