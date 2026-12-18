@@ -191,19 +191,41 @@ function header(device: string): string {
 	);
 }
 
-function extractCustomPreamble(head: string): string {
-	if (!head.trim()) return "";
+/**
+ * Splits the text above the first entry into what the user put there:
+ * `lead` – lines above the plugin's heading and parent links (a line that is
+ * only "[[Sync-Protokoll]]"), which the vault keeps on the first line – and
+ * `custom` – anything below it. The plugin's own heading and note are dropped
+ * wherever they appear, so they are never written twice.
+ */
+function extractCustomPreamble(head: string): { lead: string; custom: string } {
+	if (!head.trim()) return { lead: "", custom: "" };
 	const lines = head.replace(/\r\n/g, "\n").split("\n");
-	let i = 0;
-	if (lines[i]?.startsWith("# Sync-Protokoll")) {
-		i++;
-		while (i < lines.length && lines[i].trim() === "") i++;
+	const lead: string[] = [];
+	const rest: string[] = [];
+	let seenHeading = false;
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (line.startsWith("# Sync-Protokoll")) {
+			seenHeading = true;
+			continue;
+		}
+		if (line.startsWith("> Neueste Einträge oben.")) {
+			while (i + 1 < lines.length && lines[i + 1].startsWith(">")) i++;
+			continue;
+		}
+		// A line that is only a wiki link is the parent link: it belongs on top.
+		const parentLink = /^\[\[[^\]]+\]\]$/.test(line.trim());
+		(seenHeading && !parentLink ? rest : lead).push(parentLink ? line.trim() : line);
 	}
-	if (lines[i]?.startsWith("> Neueste Einträge oben.")) {
-		while (i < lines.length && lines[i].startsWith(">")) i++;
-		while (i < lines.length && lines[i].trim() === "") i++;
-	}
-	return lines.slice(i).join("\n").trim();
+	const leadText = [...new Set(lead.map((l) => l.trimEnd()))].join("\n").replace(/\n{2,}/g, "\n").trim();
+	const leadLines = new Set(leadText.split("\n").map((l) => l.trim()).filter(Boolean));
+	const custom = rest
+		.filter((l) => !leadLines.has(l.trim()))
+		.join("\n")
+		.replace(/\n{3,}/g, "\n\n")
+		.trim();
+	return { lead: leadText, custom };
 }
 
 /** Puts the new entry on top and keeps at most maxLines lines of entries. */
@@ -216,7 +238,7 @@ export function addEntry(
 ): string {
 	const firstEntry = existing.indexOf("\n## ");
 	const headPart = firstEntry >= 0 ? existing.slice(0, firstEntry) : existing;
-	const customPreamble = extractCustomPreamble(headPart);
+	const { lead, custom } = extractCustomPreamble(headPart);
 	let old = firstEntry >= 0 ? existing.slice(firstEntry + 1) : "";
 	if (stripWikiLinks && old) old = stripLogWikiLinks(old);
 	const entries = [entry, ...old.split(/\n(?=## )/).map((e) => e.trim()).filter(Boolean)];
@@ -228,6 +250,6 @@ export function addEntry(
 		kept.push(e);
 		lines += n;
 	}
-	const extra = customPreamble ? `\n${customPreamble}\n` : "";
-	return `${header(device)}${extra}\n${kept.join("\n\n")}\n`;
+	const extra = custom ? `\n${custom}\n` : "";
+	return `${lead ? `${lead}\n` : ""}${header(device)}${extra}\n${kept.join("\n\n")}\n`;
 }

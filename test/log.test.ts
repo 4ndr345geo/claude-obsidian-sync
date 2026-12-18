@@ -155,3 +155,23 @@ test("Start-Hook: nur bei echter Arbeit, nicht bei ruhigen Läufen", async () =>
   await a.sync();
   assert.equal(calls.length, 1, "ruhiger Lauf: kein Start-Eintrag");
 });
+
+test("Kopf steht nur einmal, Elternlink in der ersten Zeile bleibt (Vorfall iPad 18.12.)", () => {
+  const kopf = "# Sync-Protokoll – iPad\n\n> Neueste Einträge oben. Diese Datei schreibt nur das Gerät „iPad“. Ältere Einträge werden automatisch entfernt. Einträge entstehen nur, wenn etwas übertragen wurde oder ein Fehler auftrat.\n";
+  // So sah die Datei aus: Plugin-Kopf, darunter Elternlink und alter Kopf noch einmal.
+  const doppelt = `${kopf}\n[[Sync-Protokoll]]\n${kopf}\n## 18.12.2026 17:05:03 · ✓ 2,1 s\n- ↑ 1\n`;
+  const out = addEntry(doppelt, "## 18.12.2026 18:45:35 · ✓ 1,5 s\n- ↓ 1", "iPad");
+  assert.equal((out.match(/^# Sync-Protokoll/gm) ?? []).length, 1);
+  assert.equal((out.match(/Neueste Einträge oben/g) ?? []).length, 1);
+  assert.equal((out.match(/\[\[Sync-Protokoll\]\]/g) ?? []).length, 1);
+  // Elternlink oben (Vault-Regel), danach der Kopf.
+  assert.ok(out.startsWith("[[Sync-Protokoll]]\n# Sync-Protokoll – iPad\n"), out.slice(0, 80));
+  // Stabil: ein weiterer Eintrag ändert am Kopf nichts mehr.
+  const again = addEntry(out, "## 18.12.2026 19:00:00 · ✓ 1,0 s\n- ↓ 1", "iPad");
+  assert.equal(again.slice(0, again.indexOf("\n## ")), out.slice(0, out.indexOf("\n## ")));
+  // Wie die Laptop-Kopie: Elternlink zuerst, dann Kopf – bleibt genau so.
+  const laptop = `[[Sync-Protokoll]]\n${kopf}\n## 18.12.2026 17:05:03 · ✓ 2,1 s\n- ↑ 1\n`;
+  const l2 = addEntry(laptop, "## 18.12.2026 18:45:35 · ✓ 1,5 s\n- ↓ 1", "iPad");
+  assert.ok(l2.startsWith("[[Sync-Protokoll]]\n# Sync-Protokoll – iPad\n\n> Neueste"));
+  assert.equal((l2.match(/^# Sync-Protokoll/gm) ?? []).length, 1);
+});
